@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowLeftRight, Filter } from 'lucide-react';
 import { CitationLink } from '@/components/citations';
 import { getContradictionsForPersona } from '@/data/database';
 import { useAppStore } from '@/lib/appStore';
+import { triggerAudioGesture } from '@/lib/audio';
 import { cn } from '@/lib/cn';
 
 type ClashFilter = 'all' | 'family' | 'house-yard' | 'life-digital' | 'money-legal';
@@ -105,7 +106,12 @@ export function ContradictionsMatrix() {
             <button
               key={opt.id}
               type="button"
-              onClick={() => setFilter(opt.id)}
+              onClick={() => {
+                if (filter !== opt.id) {
+                  setFilter(opt.id);
+                  triggerAudioGesture('contradiction-toggle', { id: `filter:${opt.id}` });
+                }
+              }}
               className={cn(
                 'font-hud rounded-md border px-2 py-1 text-[10.5px] transition-colors cursor-pointer',
                 filter === opt.id
@@ -136,7 +142,10 @@ export function ContradictionsMatrix() {
             >
               <button
                 type="button"
-                onClick={() => setSelectedId(isOpen ? '' : clash.id)}
+                onClick={() => {
+                  setSelectedId(isOpen ? '' : clash.id);
+                  triggerAudioGesture('contradiction-toggle', { id: clash.id });
+                }}
                 aria-expanded={isOpen}
                 className="flex w-full items-start justify-between gap-3 px-3.5 py-3 text-left cursor-pointer"
               >

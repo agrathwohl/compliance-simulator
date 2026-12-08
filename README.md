@@ -13,6 +13,15 @@ Launch into (or switch mid-story via `[M]`) any of four playable homeowner perso
 - **Single Male** (`FT W-2 Baseline`, `130` directives · `1,167.54` waking hrs/yr · `$15,313/yr`)
 - **Single Female** (`FT W-2`, `134` directives · `1,175.65` waking hrs/yr · `$14,763/yr`)
 
+## Generative Aleatoric Web Audio Scoring Framework
+
+An optional, pure-browser procedural soundtrack (`src/lib/audio/` & `src/components/audio/`) engineered for zero idle overhead and continuous live reactivity:
+
+- **Muted by Default & Zero Computation Until Enabled:** No `AudioContext`, scheduler timer, or DSP chunk (`scoreEngine.*.js`) is loaded or executed until the user explicitly opts in via `[A]`, the top HUD toggle, or the Launch Menu audio toggle. Re-muting immediately halts the lookahead scheduler and suspends the `AudioContext`.
+- **Pure Web Audio API UGens & AudioWorklet:** Zero audio samples or external audio libraries—all sound is synthesized in real time via procedural oscillators, FM/Karplus-Strong voices, Parseval L2-normalized algorithmic `ConvolverNode` room acoustics across 7 architectural spaces, and a Blob-URL `AudioWorkletProcessor` harmonic bed.
+- **Non-Linear Aleatoric Composition:** Combines Markov-chain voice leading across Just Intonation / tension-indexed modes, Xenakis Poisson stochastic arrival clouds, Brian Eno coprime tape loops, and Euclidean polyrhythms across three aesthetic modes (`Bureaucratic Ambient`, `Deep Drone`, `Stochastic Experimental`).
+- **Live Reactivity & Score Console:** Reacts dynamically to persona root shifts, scroll/act narrative tension, MFJ cash-flow insolvency shocks, Act VII Escape Hatch triage relief, first-person camera movement, citations, and every interactive control, paired with a live Score Console Drawer featuring an oscilloscope/FFT display and coprime loop phase monitors.
+
 ## Repository Structure
 
 ```text
@@ -35,7 +44,8 @@ federal-compliance/
 ├── src/
 │   ├── types.ts                                          # Full TypeScript contracts for multi-persona DB, HUD & state
 │   ├── components/
-│   │   ├── menu/SimulationMenuModal.tsx                  # 2×2 playable role launch menu & SAHM/Part-Time selector
+│   │   ├── audio/                                        # HUD audio toggle & ScoreConsoleDrawer (FFT/waveform, mode, loop telemetry)
+│   │   ├── menu/SimulationMenuModal.tsx                  # 2×2 playable role launch menu, SAHM/Part-Time & audio opt-in
 │   │   ├── fps/                                          # Three.js first-person house, family/solo props & tactical HUD
 │   │   ├── chapters/                                     # Acts I–VI interactive visual journalism & calculators
 │   │   ├── citations/                                    # Role-allocated Source Viewer drawer & direct citation links
@@ -45,6 +55,7 @@ federal-compliance/
 │   │   └── benchmarks.ts                                 # Canonical solo & family benchmark citations & datasets
 │   ├── lib/
 │   │   ├── appStore.ts                                   # SSR-safe React useSyncExternalStore persona & HUD state
+│   │   ├── audio/                                        # Lazy-loaded Web Audio scoreEngine, AudioWorklet, UGens, Markov/Poisson/Eno/Euclidean composer & audioStore
 │   │   └── cn.ts                                         # Tailwind class merging helper
 │   ├── layouts/BaseLayout.astro                          # Editorial + tactical fonts (Instrument Serif, Plus Jakarta Sans, JetBrains Mono)
 │   ├── styles/global.css                                 # Tailwind CSS v4 theme tokens & HUD styling

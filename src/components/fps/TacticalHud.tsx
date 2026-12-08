@@ -21,6 +21,7 @@ import {
   subscribeCameraTelemetry,
   type CameraTelemetry,
 } from './cameraSpline';
+import { AudioScoreControl, ScoreConsoleDrawer } from '@/components/audio';
 import { getIncomeScenario } from '@/data/benchmarks';
 import {
   PERSONA_META_MAP,
@@ -37,6 +38,7 @@ import {
   toggleFreeLookMode,
   useAppStore,
 } from '@/lib/appStore';
+import { toggleAudio, useAudioSelector } from '@/lib/audio';
 import { cn } from '@/lib/cn';
 import type { ChapterId, MotherWorkMode, PersonaId, ToolSlotId } from '@/types';
 
@@ -135,6 +137,7 @@ export function TacticalHud(): React.JSX.Element {
 
   const [telemetry, setTelemetry] = useState<CameraTelemetry>(() => getCameraTelemetry());
   const [vitalsExpanded, setVitalsExpanded] = useState(true);
+  const scoreConsoleOpen = useAudioSelector((audio) => audio.consoleOpen);
 
   useEffect(() => {
     return subscribeCameraTelemetry((next) => {
@@ -142,7 +145,7 @@ export function TacticalHud(): React.JSX.Element {
     });
   }, []);
 
-  // Global keyboard shortcut [M] opens the Simulation Role / Household Switcher Menu
+  // Global keyboard shortcuts: [M] opens Role / Household Launch Menu, [A] toggles Generative Audio Score
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
@@ -152,6 +155,15 @@ export function TacticalHud(): React.JSX.Element {
         if (!current.launchMenuOpen) {
           e.preventDefault();
           openLaunchMenu();
+        }
+        return;
+      }
+      if ((e.key === 'a' || e.key === 'A') && !e.repeat) {
+        const current = getAppState();
+        // Guard against WASD strafe-left while Free-Look Roam is active
+        if (!current.launchMenuOpen && !current.freeLookMode) {
+          e.preventDefault();
+          void toggleAudio();
         }
       }
     };
@@ -259,12 +271,12 @@ export function TacticalHud(): React.JSX.Element {
       >
         <div
           className={cn(
-            'hud-panel hud-scanlines flex w-full max-w-[960px] flex-col gap-1.5 rounded-xl px-3 py-2 shadow-[0_12px_36px_rgba(0,0,0,0.52)]',
+            'hud-panel hud-scanlines flex w-full max-w-[1080px] flex-col gap-1.5 rounded-xl px-3 py-2 shadow-[0_12px_36px_rgba(0,0,0,0.52)]',
             interactiveClass,
           )}
         >
-          {/* Top telemetry strip: room, clock, live compass ribbon, Role Switcher [M], Free-Look [F] */}
-          <div className="flex flex-wrap items-center justify-between gap-2 md:flex-nowrap">
+          {/* Top telemetry strip: room, clock, live compass ribbon, Role Switcher [M], Audio [A], Free-Look [F] */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5 md:flex-nowrap md:gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
               <span
                 className="inline-flex h-2 w-2 shrink-0 rounded-full"
@@ -286,7 +298,7 @@ export function TacticalHud(): React.JSX.Element {
               </span>
               <span
                 className={cn(
-                  'font-hud hidden shrink-0 text-[10px] text-slate-300',
+                  'font-hud hidden shrink-0 whitespace-nowrap text-[10px] text-slate-300',
                   citationDrawerOpen ? 'xl:inline' : 'md:inline',
                 )}
               >
@@ -294,13 +306,13 @@ export function TacticalHud(): React.JSX.Element {
               </span>
               <span
                 className={cn(
-                  'font-hud hidden shrink-0 rounded border border-slate-700/70 bg-slate-900/75 px-1.5 py-0.5 text-[10px] text-slate-300',
+                  'font-hud hidden shrink-0 whitespace-nowrap rounded border border-slate-700/70 bg-slate-900/75 px-1.5 py-0.5 text-[10px] text-slate-300',
                   citationDrawerOpen ? '2xl:inline' : 'xl:inline',
                 )}
               >
                 DAY {hudMetrics.dayOfYear}/365
               </span>
-              <span className="font-hud shrink-0 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+              <span className="font-hud shrink-0 whitespace-nowrap rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
                 AGE {hudMetrics.age}
               </span>
             </div>
@@ -308,8 +320,8 @@ export function TacticalHud(): React.JSX.Element {
             {/* Live Yaw Degree Compass Ribbon */}
             <div
               className={cn(
-                'relative hidden h-6 w-28 shrink-0 overflow-hidden rounded border border-slate-700/60 bg-slate-950/75 items-center justify-center',
-                citationDrawerOpen ? 'xl:flex' : 'lg:flex',
+                'relative hidden h-6 w-24 shrink-0 overflow-hidden rounded border border-slate-700/60 bg-slate-950/75 items-center justify-center',
+                citationDrawerOpen ? '2xl:flex' : 'lg:flex',
               )}
               aria-hidden="true"
             >
@@ -346,7 +358,7 @@ export function TacticalHud(): React.JSX.Element {
               type="button"
               tabIndex={hiddenTabIndex}
               onClick={openLaunchMenu}
-              className="font-hud inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-500/50 bg-slate-900/80 px-2.5 py-1 text-[10px] font-semibold tracking-wide text-slate-100 transition hover:border-amber-300/75 hover:bg-slate-800/95 hover:text-amber-200"
+              className="font-hud inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-500/50 bg-slate-900/80 px-2.5 py-1 text-[10px] font-semibold tracking-wide text-slate-100 transition hover:border-amber-300/75 hover:bg-slate-800/95 hover:text-amber-200"
               title="Open Role & Household Launch Menu (Shortcut: M)"
             >
               {isMarried ? (
@@ -357,13 +369,16 @@ export function TacticalHud(): React.JSX.Element {
               <span>{roleSwitcherLabel}</span>
             </button>
 
+            {/* Generative Audio Score Control [A] + Console Toggle */}
+            <AudioScoreControl tabIndex={hiddenTabIndex} />
+
             {/* Free-Look Roam [F] Toggle Button */}
             <button
               type="button"
               tabIndex={hiddenTabIndex}
               onClick={toggleFreeLookMode}
               className={cn(
-                'font-hud inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[10px] font-semibold tracking-wide transition',
+                'font-hud inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[10px] font-semibold tracking-wide transition',
                 freeLookMode
                   ? 'border-emerald-400/75 bg-emerald-500/20 text-emerald-200 shadow-[0_0_16px_rgba(16,185,129,0.28)] hover:bg-emerald-500/30'
                   : 'border-amber-400/45 bg-amber-500/12 text-amber-200 hover:border-amber-300 hover:bg-amber-500/22',
@@ -372,12 +387,12 @@ export function TacticalHud(): React.JSX.Element {
             >
               {freeLookMode ? (
                 <>
-                  <X className="h-3 w-3" />
+                  <X className="h-3 w-3 shrink-0" />
                   <span>Exit Roam [Esc]</span>
                 </>
               ) : (
                 <>
-                  <Eye className="h-3 w-3" />
+                  <Eye className="h-3 w-3 shrink-0" />
                   <span>Free-Look Roam [F]</span>
                 </>
               )}
@@ -458,6 +473,11 @@ export function TacticalHud(): React.JSX.Element {
       </header>
 
       {/* =================================================================== */}
+      {/* FLOATING ALEATORIC SCORE & UGEN CONSOLE DRAWER                      */}
+      {/* =================================================================== */}
+      <ScoreConsoleDrawer />
+
+      {/* =================================================================== */}
       {/* SUBTLE CENTER FPS CROSSHAIR                                         */}
       {/* =================================================================== */}
       {!hideCrosshair && (
@@ -529,7 +549,10 @@ export function TacticalHud(): React.JSX.Element {
           'fixed bottom-3 left-3 z-30 transition-all duration-300 ease-out',
           interactiveClass,
           vitalsExpanded ? 'w-[288px] sm:w-[292px]' : 'w-auto',
-          dockVitalsInOpen3D && 'xl:left-auto xl:right-[364px]',
+          dockVitalsInOpen3D &&
+            (scoreConsoleOpen
+              ? 'xl:left-auto xl:right-[388px]'
+              : 'xl:left-auto xl:right-[364px]'),
           dockVitalsInOpen3D && vitalsExpanded && 'xl:w-[292px]',
         )}
         aria-label="Citizen vitals telemetry"

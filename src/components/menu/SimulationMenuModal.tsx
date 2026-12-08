@@ -12,6 +12,8 @@ import {
   Shield,
   User,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -28,6 +30,12 @@ import {
   startSimulation,
   useAppStore,
 } from '@/lib/appStore';
+import {
+  disableAudio,
+  enableAudio,
+  getAudioState,
+  triggerAudioGesture,
+} from '@/lib/audio';
 import { cn } from '@/lib/cn';
 import type { MotherWorkMode, PersonaId } from '@/types';
 
@@ -160,6 +168,7 @@ export function SimulationMenuModal() {
   const [draftSex, setDraftSex] = useState<SexChoice>(initialChoices.sex);
   const [draftMotherMode, setDraftMotherMode] = useState<MotherWorkMode>(activeMotherMode);
   const [hasDeployedOnce, setHasDeployedOnce] = useState<boolean>(false);
+  const [optInAudio, setOptInAudio] = useState<boolean>(false);
 
   // Sync draft selections whenever the launch menu is opened
   useEffect(() => {
@@ -168,6 +177,7 @@ export function SimulationMenuModal() {
       setDraftHousehold(next.household);
       setDraftSex(next.sex);
       setDraftMotherMode(activeMotherMode);
+      setOptInAudio(getAudioState().enabled);
     }
   }, [launchMenuOpen, activePersona, activeMotherMode]);
 
@@ -247,7 +257,23 @@ export function SimulationMenuModal() {
   const handleDeploy = () => {
     const isRoleChange = draftPersona !== activePersona;
     setHasDeployedOnce(true);
-    startSimulation(draftPersona, draftMotherMode);
+
+    if (optInAudio) {
+      // Invoke enableAudio() synchronously inside the click handler (Web Audio autoplay gesture policy)
+      const enablePromise = enableAudio();
+      startSimulation(draftPersona, draftMotherMode);
+      void enablePromise.then(() => {
+        triggerAudioGesture('role-deploy', {
+          persona: draftPersona,
+          motherWorkMode: draftMotherMode,
+        });
+      });
+    } else {
+      if (getAudioState().enabled) {
+        void disableAudio();
+      }
+      startSimulation(draftPersona, draftMotherMode);
+    }
 
     // Reset scroll cleanly when deploying into a different role; preserve position when resuming same role
     if (isRoleChange && typeof window !== 'undefined') {
@@ -312,7 +338,7 @@ export function SimulationMenuModal() {
               />
 
               {/* Top Briefing Header Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800/90 bg-slate-950/75 px-4 py-2.5 sm:px-5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800/90 bg-slate-950/75 px-4 py-2 sm:px-5">
                 <div className="min-w-0">
                   <div className="font-hud flex flex-wrap items-center gap-2 text-[10px] font-semibold tracking-[0.2em] text-amber-400 uppercase">
                     <span className="inline-flex h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.85)]" />
@@ -350,7 +376,7 @@ export function SimulationMenuModal() {
               {/* Main 2-Column Tactical Selection + Live Dossier Grid */}
               <div className="grid grid-cols-1 lg:grid-cols-[1.06fr_1fr] divide-y lg:divide-y-0 lg:divide-x divide-slate-800/90">
                 {/* LEFT COLUMN: 3-Step Tactical Selection Matrix */}
-                <div className="p-4 sm:p-5 space-y-3.5">
+                <div className="p-3.5 sm:px-5 sm:py-3.5 space-y-3">
                   {/* STEP 1 — Household Structure Toggle */}
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-1.5">
@@ -669,8 +695,8 @@ export function SimulationMenuModal() {
                 </div>
 
                 {/* RIGHT COLUMN: Live Tactical Dossier Preview Panel */}
-                <div className="flex flex-col justify-between bg-slate-950/55 p-4 sm:p-5">
-                  <div className="space-y-2.5">
+                <div className="flex flex-col justify-between bg-slate-950/55 p-3.5 sm:px-5 sm:py-3.5">
+                  <div className="space-y-2">
                     {/* Role Header Badge */}
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -831,18 +857,72 @@ export function SimulationMenuModal() {
                     </div>
                   </div>
 
-                  {/* Prominent Deploy CTA */}
-                  <div className="mt-3 pt-3 border-t border-slate-800/90">
+                  {/* Compact Audio Opt-In Switch + Prominent Deploy CTA */}
+                  <div className="mt-2.5 pt-2.5 border-t border-slate-800/90">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={optInAudio}
+                      data-audio-opt-in="true"
+                      onClick={() => setOptInAudio((prev) => !prev)}
+                      className={cn(
+                        'mb-2 flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border px-2.5 py-1.5 text-left transition-all',
+                        optInAudio
+                          ? 'border-emerald-400/60 bg-emerald-500/12 text-emerald-100'
+                          : 'border-slate-800/90 bg-slate-900/65 text-slate-300 hover:border-slate-700 hover:bg-slate-900/90',
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {optInAudio ? (
+                          <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        ) : (
+                          <VolumeX className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        )}
+                        <span className="font-hud shrink-0 text-[10px] font-semibold text-ivory">
+                          Generative Ambient Score
+                        </span>
+                        <span
+                          className={cn(
+                            'min-w-0 truncate text-[10px]',
+                            optInAudio ? 'text-emerald-300' : 'text-slate-400',
+                          )}
+                        >
+                          {optInAudio
+                            ? '· Start live Web Audio score on deploy'
+                            : '· Muted by default · zero CPU until enabled'}
+                        </span>
+                      </span>
+
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors',
+                          optInAudio
+                            ? 'border-emerald-400/80 bg-emerald-500/40'
+                            : 'border-slate-600 bg-slate-800',
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'inline-block h-2.5 w-2.5 rounded-full transition-transform',
+                            optInAudio
+                              ? 'translate-x-3.5 bg-emerald-300 shadow-[0_0_6px_#10b981]'
+                              : 'translate-x-0.5 bg-slate-400',
+                          )}
+                        />
+                      </span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={handleDeploy}
-                      className="font-hud group flex w-full items-center justify-center gap-2 rounded-xl border border-amber-300/80 bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 px-5 py-2.5 text-xs sm:text-sm font-bold tracking-[0.14em] text-slate-950 uppercase shadow-[0_12px_36px_rgba(245,158,11,0.34)] transition-all hover:brightness-110 active:scale-[0.99] cursor-pointer"
+                      className="font-hud group flex w-full items-center justify-center gap-2 rounded-xl border border-amber-300/80 bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 px-5 py-2 text-xs sm:text-sm font-bold tracking-[0.14em] text-slate-950 uppercase shadow-[0_12px_36px_rgba(245,158,11,0.34)] transition-all hover:brightness-110 active:scale-[0.99] cursor-pointer"
                     >
                       <span>DEPLOY INTO SIMULATION</span>
                       <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
                     </button>
                     <div className="mt-1.5 flex items-center justify-between gap-2 font-hud text-[10px] text-slate-400">
-                      <span className="truncate">Press [M] anytime to switch roles or SAHM / PT</span>
+                      <span className="truncate">Press [M] to switch roles · [A] for audio score</span>
                       <span className="whitespace-nowrap shrink-0 text-slate-300">
                         {draftPersona === activePersona && canResumeMidSession
                           ? 'Preserves scroll position'

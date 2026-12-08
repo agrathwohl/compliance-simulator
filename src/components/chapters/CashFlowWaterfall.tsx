@@ -19,6 +19,7 @@ import {
 } from '@/data/benchmarks';
 import { getCombinedHouseholdSummary, getPersonaSummary } from '@/data/database';
 import { setSelectedIncomeScenario, useAppStore } from '@/lib/appStore';
+import { pushFinancialTelemetry } from '@/lib/audio';
 import { cn } from '@/lib/cn';
 import type { HousingPreset, TaxYearRuleSet } from '@/types';
 
@@ -129,7 +130,7 @@ const SINGLE_FEMALE_PRESETS: QuickPreset[] = [
 ];
 
 export function CashFlowWaterfall() {
-  const { persona, motherWorkMode } = useAppStore();
+  const { persona, motherWorkMode, activeChapter } = useAppStore();
   const isMarried = persona === 'married-father' || persona === 'married-mother';
   const isPtDefault = isMarried && motherWorkMode === 'part-time';
 
@@ -161,9 +162,11 @@ export function CashFlowWaterfall() {
   const [taxYear, setTaxYear] = useState<TaxYearRuleSet>('2024');
   const [stateTaxMode, setStateTaxMode] = useState<StateTaxMode>('4pct');
   const [scope, setScope] = useState<ComplianceScope>('all');
+  const [hasUserInteracted, setHasUserInteracted] = useState<boolean>(false);
 
   // Re-sync defaults cleanly whenever persona or motherWorkMode changes
   useEffect(() => {
+    setHasUserInteracted(false);
     if (isMarried) {
       const targetPreset =
         motherWorkMode === 'part-time' ? MARRIED_PRESETS[2] : MARRIED_PRESETS[0];
@@ -189,7 +192,15 @@ export function CashFlowWaterfall() {
     }
   }, [persona, motherWorkMode, isMarried]);
 
+  // Release manual Act IV insolvency lock cleanly when returning to Act I or arriving in Act VII Escape Hatch
+  useEffect(() => {
+    if (activeChapter === 'act-1-awakening' || activeChapter === 'act-7-survival') {
+      setHasUserInteracted(false);
+    }
+  }, [activeChapter]);
+
   const handleSelectPreset = (p: QuickPreset) => {
+    setHasUserInteracted(true);
     setActivePresetId(p.id);
     setBreadwinnerGross(p.breadwinnerGross);
     setSpouseGross(p.spouseGross);
@@ -286,6 +297,27 @@ export function CashFlowWaterfall() {
     persona,
     scope,
   ]);
+
+  // Stream normalized cash-flow strain & insolvency state into the generative audio store
+  useEffect(() => {
+    const rawInsolvent = calc.remainingCash < 0;
+    const rawStress = rawInsolvent
+      ? 1
+      : Math.max(0, Math.min(1, (calc.activePctPostHousing - 25) / 70));
+
+    const inFinancialActs =
+      activeChapter === 'act-4-office' ||
+      activeChapter === 'act-5-clinic' ||
+      activeChapter === 'act-6-radar';
+
+    if (hasUserInteracted || inFinancialActs) {
+      pushFinancialTelemetry(rawStress, rawInsolvent);
+    } else if (activeChapter === 'act-7-survival') {
+      pushFinancialTelemetry(Math.min(rawStress, 0.6), false);
+    } else {
+      pushFinancialTelemetry(Math.min(rawStress, 0.3), false);
+    }
+  }, [calc.activePctPostHousing, calc.remainingCash, activeChapter, hasUserInteracted]);
 
   const barScale = Math.max(calc.totalGrossUsd, 1);
   const housingLabel =
@@ -440,6 +472,7 @@ export function CashFlowWaterfall() {
             step={1000}
             value={breadwinnerGross}
             onChange={(e) => {
+              setHasUserInteracted(true);
               setActivePresetId('custom');
               setBreadwinnerGross(Number(e.target.value));
             }}
@@ -461,6 +494,7 @@ export function CashFlowWaterfall() {
                 <button
                   type="button"
                   onClick={() => {
+                    setHasUserInteracted(true);
                     setActivePresetId('custom');
                     setSpouseGross(0);
                   }}
@@ -476,6 +510,7 @@ export function CashFlowWaterfall() {
                 <button
                   type="button"
                   onClick={() => {
+                    setHasUserInteracted(true);
                     setActivePresetId('custom');
                     setSpouseGross(PART_TIME_MOTHER_MEDIAN_USD);
                   }}
@@ -504,7 +539,10 @@ export function CashFlowWaterfall() {
             <div className="grid grid-cols-3 gap-1">
               <button
                 type="button"
-                onClick={() => setHousingPreset('acs-mortgaged')}
+                onClick={() => {
+                  setHasUserInteracted(true);
+                  setHousingPreset('acs-mortgaged');
+                }}
                 className={cn(
                   'font-hud whitespace-nowrap rounded-md px-1 py-1 text-[9.5px] transition-colors cursor-pointer',
                   housingPreset === 'acs-mortgaged'
@@ -516,7 +554,10 @@ export function CashFlowWaterfall() {
               </button>
               <button
                 type="button"
-                onClick={() => setHousingPreset(isMarried ? 'cex-family' : 'cex-solo')}
+                onClick={() => {
+                  setHasUserInteracted(true);
+                  setHousingPreset(isMarried ? 'cex-family' : 'cex-solo');
+                }}
                 className={cn(
                   'font-hud whitespace-nowrap rounded-md px-1 py-1 text-[9.5px] transition-colors cursor-pointer',
                   housingPreset === 'cex-family' || housingPreset === 'cex-solo'
@@ -528,7 +569,10 @@ export function CashFlowWaterfall() {
               </button>
               <button
                 type="button"
-                onClick={() => setHousingPreset('paid-off')}
+                onClick={() => {
+                  setHasUserInteracted(true);
+                  setHousingPreset('paid-off');
+                }}
                 className={cn(
                   'font-hud whitespace-nowrap rounded-md px-1 py-1 text-[9.5px] transition-colors cursor-pointer',
                   housingPreset === 'paid-off'
@@ -550,7 +594,10 @@ export function CashFlowWaterfall() {
             <div className="grid grid-cols-2 gap-1">
               <button
                 type="button"
-                onClick={() => setTaxYear('2024')}
+                onClick={() => {
+                  setHasUserInteracted(true);
+                  setTaxYear('2024');
+                }}
                 title={
                   isMarried
                     ? 'TY2024: $29,200 MFJ standard deduction · $4,000 Child Tax Credit'
@@ -567,7 +614,10 @@ export function CashFlowWaterfall() {
               </button>
               <button
                 type="button"
-                onClick={() => setTaxYear('2025-obbba')}
+                onClick={() => {
+                  setHasUserInteracted(true);
+                  setTaxYear('2025-obbba');
+                }}
                 title={
                   isMarried
                     ? 'TY2025 OBBBA (P.L. 119-21): $31,500 MFJ standard deduction · $4,400 Child Tax Credit'
@@ -594,7 +644,10 @@ export function CashFlowWaterfall() {
             <div className="grid grid-cols-2 gap-1">
               <button
                 type="button"
-                onClick={() => setStateTaxMode('4pct')}
+                onClick={() => {
+                  setHasUserInteracted(true);
+                  setStateTaxMode('4pct');
+                }}
                 className={cn(
                   'font-hud rounded-md px-1.5 py-1 text-[10px] transition-colors cursor-pointer',
                   stateTaxMode === '4pct'
@@ -606,7 +659,10 @@ export function CashFlowWaterfall() {
               </button>
               <button
                 type="button"
-                onClick={() => setStateTaxMode('0pct')}
+                onClick={() => {
+                  setHasUserInteracted(true);
+                  setStateTaxMode('0pct');
+                }}
                 className={cn(
                   'font-hud rounded-md px-1.5 py-1 text-[10px] transition-colors cursor-pointer',
                   stateTaxMode === '0pct'
@@ -628,7 +684,10 @@ export function CashFlowWaterfall() {
             <div className="grid grid-cols-2 gap-1">
               <button
                 type="button"
-                onClick={() => setScope('all')}
+                onClick={() => {
+                  setHasUserInteracted(true);
+                  setScope('all');
+                }}
                 className={cn(
                   'font-hud rounded-md px-1.5 py-1 text-[10px] transition-colors cursor-pointer',
                   scope === 'all'
@@ -640,7 +699,10 @@ export function CashFlowWaterfall() {
               </button>
               <button
                 type="button"
-                onClick={() => setScope('baseline')}
+                onClick={() => {
+                  setHasUserInteracted(true);
+                  setScope('baseline');
+                }}
                 className={cn(
                   'font-hud rounded-md px-1.5 py-1 text-[10px] transition-colors cursor-pointer',
                   scope === 'baseline'
