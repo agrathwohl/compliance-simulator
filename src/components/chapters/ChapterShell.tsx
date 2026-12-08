@@ -1,7 +1,16 @@
 import React from 'react';
-import { Eye, Wrench } from 'lucide-react';
-import { CHAPTER_MAP, TOOL_SLOT_MAP } from '@/data/database';
-import { setActiveTool, setFreeLookMode, useAppSelector } from '@/lib/appStore';
+import { Eye, Users, Wrench } from 'lucide-react';
+import {
+  PERSONA_META_MAP,
+  getChapterMapForPersona,
+  getToolSlotsForPersona,
+} from '@/data/database';
+import {
+  openLaunchMenu,
+  setActiveTool,
+  setFreeLookMode,
+  useAppStore,
+} from '@/lib/appStore';
 import { cn } from '@/lib/cn';
 import type { ChapterId, ToolSlotId } from '@/types';
 
@@ -67,11 +76,13 @@ export function ChapterShell({
   children,
   className,
 }: ChapterShellProps) {
-  const activeChapter = useAppSelector((s) => s.activeChapter);
-  const activeTool = useAppSelector((s) => s.activeTool);
-  const chapterMeta = CHAPTER_MAP[chapterId];
+  const { activeChapter, activeTool, persona, motherWorkMode } = useAppStore();
+  const chapterMeta = getChapterMapForPersona(persona, motherWorkMode)[chapterId];
+  const toolSlots = getToolSlotsForPersona(persona);
   const resolvedToolSlot = toolSlot ?? chapterMeta.defaultTool;
-  const toolMeta = TOOL_SLOT_MAP[resolvedToolSlot];
+  const toolMeta =
+    toolSlots.find((t) => t.slot === resolvedToolSlot) ?? toolSlots[0];
+  const personaMeta = PERSONA_META_MAP[persona];
   const styles = ACCENT_STYLES[accent];
   const isCurrent = activeChapter === chapterId;
   const isToolEquipped = activeTool === resolvedToolSlot;
@@ -114,6 +125,17 @@ export function ChapterShell({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => openLaunchMenu()}
+              className="font-hud inline-flex items-center gap-1 rounded-md border border-slate-700/70 bg-slate-900/70 px-2 py-1 text-[10px] tracking-wider text-slate-300 uppercase transition-colors hover:border-amber-400/50 hover:text-amber-200 cursor-pointer"
+              title={`Active Role: ${personaMeta.name} — Click or press M to switch household`}
+            >
+              <Users className="h-3 w-3" style={{ color: personaMeta.accentHex }} />
+              <span className="hidden sm:inline">{personaMeta.name}</span>
+              <span className="text-slate-500">[M]</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setActiveTool(resolvedToolSlot)}
@@ -171,7 +193,7 @@ interface StatChipProps {
   label: string;
   value: string;
   sub?: string;
-  tone?: 'amber' | 'emerald' | 'crimson' | 'cyan' | 'slate';
+  tone?: 'amber' | 'emerald' | 'crimson' | 'cyan' | 'violet' | 'slate';
 }
 
 const TONE_VALUE: Record<NonNullable<StatChipProps['tone']>, string> = {
@@ -179,6 +201,7 @@ const TONE_VALUE: Record<NonNullable<StatChipProps['tone']>, string> = {
   emerald: 'text-emerald-400',
   crimson: 'text-rose-400',
   cyan: 'text-sky-400',
+  violet: 'text-violet-300',
   slate: 'text-slate-100',
 };
 
@@ -196,7 +219,7 @@ export function TelemetryStatChip({ label, value, sub, tone = 'amber' }: StatChi
 
 interface CalloutProps {
   title: string;
-  tone?: 'amber' | 'crimson' | 'emerald' | 'cyan';
+  tone?: 'amber' | 'crimson' | 'emerald' | 'cyan' | 'violet';
   children: React.ReactNode;
 }
 
@@ -205,6 +228,7 @@ const CALLOUT_BORDER: Record<NonNullable<CalloutProps['tone']>, string> = {
   crimson: 'border-l-rose-500 bg-rose-500/[0.06]',
   emerald: 'border-l-emerald-400 bg-emerald-500/[0.06]',
   cyan: 'border-l-sky-400 bg-sky-500/[0.06]',
+  violet: 'border-l-violet-400 bg-violet-500/[0.06]',
 };
 
 const CALLOUT_TITLE: Record<NonNullable<CalloutProps['tone']>, string> = {
@@ -212,6 +236,7 @@ const CALLOUT_TITLE: Record<NonNullable<CalloutProps['tone']>, string> = {
   crimson: 'text-rose-300',
   emerald: 'text-emerald-300',
   cyan: 'text-sky-300',
+  violet: 'text-violet-300',
 };
 
 export function NarrativeCallout({ title, tone = 'amber', children }: CalloutProps) {
@@ -222,7 +247,12 @@ export function NarrativeCallout({ title, tone = 'amber', children }: CalloutPro
         CALLOUT_BORDER[tone],
       )}
     >
-      <div className={cn('font-hud mb-1 text-[11px] font-semibold tracking-[0.14em] uppercase', CALLOUT_TITLE[tone])}>
+      <div
+        className={cn(
+          'font-hud mb-1 text-[11px] font-semibold tracking-[0.14em] uppercase',
+          CALLOUT_TITLE[tone],
+        )}
+      >
         {title}
       </div>
       <div>{children}</div>

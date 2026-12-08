@@ -1,18 +1,37 @@
 import { useSyncExternalStore } from 'react';
-import { getIncomeScenario } from '@/data/benchmarks';
-import { CHAPTERS, CHAPTER_MAP, getCitationById } from '@/data/database';
+import {
+  getDefaultIncomeScenarioForPersona,
+  getIncomeScenario,
+} from '@/data/benchmarks';
+import {
+  CHAPTERS,
+  PERSONA_META_MAP,
+  getAgeBracketForPersonaAndAge,
+  getChapterMapForPersona,
+  getChaptersForPersona,
+  getCitationById,
+} from '@/data/database';
 import type {
   AppState,
   ChapterId,
   CitationSource,
   HudMetrics,
   HyperlinkPopupState,
+  MotherWorkMode,
+  PersonaId,
   ToolSlotId,
 } from '@/types';
 
 type Listener = () => void;
 
 const listeners = new Set<Listener>();
+
+const VALID_PERSONAS: ReadonlySet<string> = new Set<PersonaId>([
+  'married-father',
+  'single-male',
+  'married-mother',
+  'single-female',
+]);
 
 function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
@@ -43,24 +62,32 @@ export function getChapterForProgress(progress: number): ChapterId {
 
 /**
  * Smoothly derives HUD telemetry from `activeChapter`, `scrollProgress`,
- * selected persona parameters (age & income scenario), and any interactive overrides.
+ * active persona (`married-father` | `single-male` | `married-mother` | `single-female`),
+ * `motherWorkMode` (`stay-at-home` | `part-time`), selected age & income scenario,
+ * and any interactive overrides.
+ *
+ * Signature preserves 100% backwards compatibility with 2–5 argument callers.
  */
 export function deriveHudMetrics(
   activeChapter: ChapterId,
   scrollProgress: number,
   overrides: Partial<HudMetrics> = {},
   selectedAge?: number,
-  selectedIncomeScenarioId = 'bls-men-45-54-4pct',
+  selectedIncomeScenarioId?: string,
+  persona: PersonaId = 'married-father',
+  motherWorkMode: MotherWorkMode = 'stay-at-home',
 ): HudMetrics {
   const p = clamp(scrollProgress, 0, 1);
-  const currentMeta = CHAPTER_MAP[activeChapter] ?? CHAPTERS[0];
+  const chapters = getChaptersForPersona(persona, motherWorkMode);
+  const chapterMap = getChapterMapForPersona(persona, motherWorkMode);
+  const currentMeta = chapterMap[activeChapter] ?? chapters[0];
 
-  // Interpolate smoothly between adjacent chapters based on scrollProgress
-  let idx = CHAPTERS.findIndex((c) => c.id === activeChapter);
+  // Interpolate smoothly between adjacent persona chapters based on scrollProgress
+  let idx = chapters.findIndex((c) => c.id === activeChapter);
   if (idx < 0) idx = 0;
 
-  const chA = CHAPTERS[idx];
-  const chB = CHAPTERS[Math.min(idx + 1, CHAPTERS.length - 1)];
+  const chA = chapters[idx];
+  const chB = chapters[Math.min(idx + 1, chapters.length - 1)];
   const [startP, endP] = chA.progressRange;
   const span = Math.max(0.0001, endP - startP);
   const localT = clamp((p - startP) / span, 0, 1);
@@ -68,24 +95,55 @@ export function deriveHudMetrics(
   const baseA = chA.hudPreset;
   const baseB = chB.hudPreset;
 
-  // Adjust post-mortgage cash flow relative to the selected income benchmark (default BLS 45-54 4% state = $34,353)
-  const scenario = getIncomeScenario(selectedIncomeScenarioId);
-  const defaultPostMortgage = 34353;
-  const cashDelta = scenario.postMortgageCashFlowUsd - defaultPostMortgage;
+  // Adjust post-mortgage cash flow relative to the persona's default income benchmark
+  const defaultScenarioId = getDefaultIncomeScenarioForPersona(persona, motherWorkMode);
+  const effectiveScenarioId = selectedIncomeScenarioId ?? defaultScenarioId;
+  const activeScenario = getIncomeScenario(effectiveScenarioId);
+  const defaultScenario = getIncomeScenario(defaultScenarioId);
+  const cashDelta = activeScenario.postMortgageCashFlowUsd - defaultScenario.postMortgageCashFlowUsd;
+
+  // Apply age-bracket delta when the user adjusts selectedAge away from the persona's default age
+  const personaDefaultAge = PERSONA_META_MAP[persona].defaultAge;
+  const resolvedAge = selectedAge ?? currentMeta.hudPreset.age;
+  let ageHrsDelta = 0;
+  let ageUsdDelta = 0;
+  if (selectedAge !== undefined && p > 0.05) {
+    const activeBracket = getAgeBracketForPersonaAndAge(persona, resolvedAge, motherWorkMode);
+    const defaultBracket = getAgeBracketForPersonaAndAge(persona, personaDefaultAge, motherWorkMode);
+    ageHrsDelta = round2(activeBracket.fullWakingHrs - defaultBracket.fullWakingHrs);
+    ageUsdDelta = Math.round(activeBracket.fullAnnualUsd - defaultBracket.fullAnnualUsd);
+  }
+
+  const complianceHrsSpent = Math.max(
+    0,
+    round2(lerp(baseA.complianceHrsSpent, baseB.complianceHrsSpent, localT) + ageHrsDelta),
+  );
+  const wakingHrsRemaining = round2(
+    lerp(baseA.wakingHrsRemaining, baseB.wakingHrsRemaining, localT) - ageHrsDelta,
+  );
+  const annualUsdSpent = Math.max(
+    0,
+    Math.round(lerp(baseA.annualUsdSpent, baseB.annualUsdSpent, localT) + ageUsdDelta),
+  );
+  const postMortgageCashLeft = Math.round(
+    lerp(baseA.postMortgageCashLeft, baseB.postMortgageCashLeft, localT) + cashDelta - ageUsdDelta,
+  );
 
   const derived: HudMetrics = {
-    wakingHrsRemaining: round2(lerp(baseA.wakingHrsRemaining, baseB.wakingHrsRemaining, localT)),
-    complianceHrsSpent: round2(lerp(baseA.complianceHrsSpent, baseB.complianceHrsSpent, localT)),
-    annualUsdSpent: Math.round(lerp(baseA.annualUsdSpent, baseB.annualUsdSpent, localT)),
-    postMortgageCashLeft: Math.round(
-      lerp(baseA.postMortgageCashLeft, baseB.postMortgageCashLeft, localT) + cashDelta,
-    ),
+    wakingHrsRemaining,
+    complianceHrsSpent,
+    annualUsdSpent,
+    postMortgageCashLeft,
     ptoDaysLeft: round1(lerp(baseA.ptoDaysLeft, baseB.ptoDaysLeft, localT)),
-    mentalLoadPct: Math.round(lerp(baseA.mentalLoadPct, baseB.mentalLoadPct, localT)),
+    mentalLoadPct: clamp(
+      Math.round(lerp(baseA.mentalLoadPct, baseB.mentalLoadPct, localT)),
+      0,
+      100,
+    ),
     activeRoom: currentMeta.roomLabel,
     timeOfDay: currentMeta.timeOfDay,
     dayOfYear: Math.round(lerp(baseA.dayOfYear, baseB.dayOfYear, localT)),
-    age: selectedAge ?? currentMeta.hudPreset.age,
+    age: resolvedAge,
   };
 
   return {
@@ -94,14 +152,25 @@ export function deriveHudMetrics(
   };
 }
 
+const INITIAL_PERSONA: PersonaId = 'married-father';
+const INITIAL_MOTHER_WORK_MODE: MotherWorkMode = 'stay-at-home';
 const INITIAL_CHAPTER: ChapterId = 'act-1-awakening';
-const INITIAL_INCOME_SCENARIO_ID = 'bls-men-45-54-4pct';
-const INITIAL_AGE = 48;
+const INITIAL_INCOME_SCENARIO_ID = getDefaultIncomeScenarioForPersona(
+  INITIAL_PERSONA,
+  INITIAL_MOTHER_WORK_MODE,
+);
+const INITIAL_AGE = PERSONA_META_MAP[INITIAL_PERSONA].defaultAge;
+const INITIAL_CHAPTER_META = getChapterMapForPersona(INITIAL_PERSONA, INITIAL_MOTHER_WORK_MODE)[
+  INITIAL_CHAPTER
+];
 
 const INITIAL_STATE: AppState = {
+  persona: INITIAL_PERSONA,
+  motherWorkMode: INITIAL_MOTHER_WORK_MODE,
+  launchMenuOpen: true,
   activeChapter: INITIAL_CHAPTER,
   scrollProgress: 0,
-  activeTool: CHAPTER_MAP[INITIAL_CHAPTER].defaultTool,
+  activeTool: INITIAL_CHAPTER_META.defaultTool,
   freeLookMode: false,
   activeCitation: null,
   citationDrawerOpen: false,
@@ -109,10 +178,86 @@ const INITIAL_STATE: AppState = {
   hudOverrides: {},
   selectedAge: INITIAL_AGE,
   selectedIncomeScenarioId: INITIAL_INCOME_SCENARIO_ID,
-  hudMetrics: deriveHudMetrics(INITIAL_CHAPTER, 0, {}, INITIAL_AGE, INITIAL_INCOME_SCENARIO_ID),
+  hudMetrics: deriveHudMetrics(
+    INITIAL_CHAPTER,
+    0,
+    {},
+    INITIAL_AGE,
+    INITIAL_INCOME_SCENARIO_ID,
+    INITIAL_PERSONA,
+    INITIAL_MOTHER_WORK_MODE,
+  ),
 };
 
-let state: AppState = INITIAL_STATE;
+function parseUrlInitialOverrides(search: string): Partial<
+  Pick<AppState, 'persona' | 'motherWorkMode' | 'launchMenuOpen'>
+> {
+  const params = new URLSearchParams(search);
+  const result: Partial<Pick<AppState, 'persona' | 'motherWorkMode' | 'launchMenuOpen'>> = {};
+
+  const rawPersona = params.get('persona')?.trim().toLowerCase();
+  if (rawPersona && VALID_PERSONAS.has(rawPersona)) {
+    result.persona = rawPersona as PersonaId;
+  }
+
+  const rawMotherMode = params.get('motherMode')?.trim().toLowerCase();
+  if (rawMotherMode === 'part-time' || rawMotherMode === 'pt') {
+    result.motherWorkMode = 'part-time';
+  } else if (rawMotherMode === 'stay-at-home' || rawMotherMode === 'sahm') {
+    result.motherWorkMode = 'stay-at-home';
+  }
+
+  const rawMenu = params.get('menu')?.trim().toLowerCase();
+  if (rawMenu === '0' || rawMenu === 'false' || rawMenu === 'closed') {
+    result.launchMenuOpen = false;
+  } else if (rawMenu === '1' || rawMenu === 'true' || rawMenu === 'open') {
+    result.launchMenuOpen = true;
+  }
+
+  return result;
+}
+
+function buildStateFromParams(base: AppState, search: string): AppState {
+  const parsed = parseUrlInitialOverrides(search);
+  if (
+    parsed.persona === undefined &&
+    parsed.motherWorkMode === undefined &&
+    parsed.launchMenuOpen === undefined
+  ) {
+    return base;
+  }
+
+  const nextPersona = parsed.persona ?? base.persona;
+  const nextMotherMode = parsed.motherWorkMode ?? base.motherWorkMode;
+  const nextMenuOpen = parsed.launchMenuOpen ?? base.launchMenuOpen;
+  const nextIncomeId = getDefaultIncomeScenarioForPersona(nextPersona, nextMotherMode);
+  const nextAge = PERSONA_META_MAP[nextPersona].defaultAge;
+  const nextChapterMeta = getChapterMapForPersona(nextPersona, nextMotherMode)[base.activeChapter];
+
+  return {
+    ...base,
+    persona: nextPersona,
+    motherWorkMode: nextMotherMode,
+    launchMenuOpen: nextMenuOpen,
+    selectedAge: nextAge,
+    selectedIncomeScenarioId: nextIncomeId,
+    activeTool: nextChapterMeta.defaultTool,
+    hudMetrics: deriveHudMetrics(
+      base.activeChapter,
+      base.scrollProgress,
+      base.hudOverrides,
+      nextAge,
+      nextIncomeId,
+      nextPersona,
+      nextMotherMode,
+    ),
+  };
+}
+
+let state: AppState =
+  typeof window !== 'undefined'
+    ? buildStateFromParams(INITIAL_STATE, window.location.search)
+    : INITIAL_STATE;
 
 function emit(): void {
   for (const listener of listeners) {
@@ -142,18 +287,125 @@ export function getServerAppState(): AppState {
   return INITIAL_STATE;
 }
 
+/**
+ * Re-reads `?persona=...`, `?motherMode=...`, and `?menu=0|1` from the browser URL
+ * (useful for client-side navigation or automated QA scripts).
+ */
+export function syncStoreFromUrl(search?: string): void {
+  if (typeof window === 'undefined' && search === undefined) return;
+  const query = search ?? window.location.search;
+  updateState((prev) => buildStateFromParams(prev, query));
+}
+
 // ---------------------------------------------------------------------------
-// Store Actions
+// Multi-Persona & Counter-Strike-Style Launch Menu Actions
+// ---------------------------------------------------------------------------
+
+export function setPersona(persona: PersonaId): void {
+  if (!VALID_PERSONAS.has(persona)) return;
+  updateState((prev) => {
+    if (prev.persona === persona) return prev;
+    const nextIncomeId = getDefaultIncomeScenarioForPersona(persona, prev.motherWorkMode);
+    const nextAge = PERSONA_META_MAP[persona].defaultAge;
+    const chapterMeta = getChapterMapForPersona(persona, prev.motherWorkMode)[prev.activeChapter];
+
+    return {
+      ...prev,
+      persona,
+      selectedAge: nextAge,
+      selectedIncomeScenarioId: nextIncomeId,
+      activeTool: chapterMeta.defaultTool,
+      hudOverrides: {},
+      hudMetrics: deriveHudMetrics(
+        prev.activeChapter,
+        prev.scrollProgress,
+        {},
+        nextAge,
+        nextIncomeId,
+        persona,
+        prev.motherWorkMode,
+      ),
+    };
+  });
+}
+
+export function setMotherWorkMode(mode: MotherWorkMode): void {
+  if (mode !== 'stay-at-home' && mode !== 'part-time') return;
+  updateState((prev) => {
+    if (prev.motherWorkMode === mode) return prev;
+    const isMarried = prev.persona === 'married-father' || prev.persona === 'married-mother';
+    const nextIncomeId = isMarried
+      ? getDefaultIncomeScenarioForPersona(prev.persona, mode)
+      : prev.selectedIncomeScenarioId;
+
+    return {
+      ...prev,
+      motherWorkMode: mode,
+      selectedIncomeScenarioId: nextIncomeId,
+      hudMetrics: deriveHudMetrics(
+        prev.activeChapter,
+        prev.scrollProgress,
+        prev.hudOverrides,
+        prev.selectedAge,
+        nextIncomeId,
+        prev.persona,
+        mode,
+      ),
+    };
+  });
+}
+
+export function openLaunchMenu(): void {
+  updateState((prev) => (prev.launchMenuOpen ? prev : { ...prev, launchMenuOpen: true }));
+}
+
+export function closeLaunchMenu(): void {
+  updateState((prev) => (!prev.launchMenuOpen ? prev : { ...prev, launchMenuOpen: false }));
+}
+
+export function startSimulation(persona: PersonaId, motherWorkMode?: MotherWorkMode): void {
+  if (!VALID_PERSONAS.has(persona)) return;
+  updateState((prev) => {
+    const nextMotherMode = motherWorkMode ?? prev.motherWorkMode;
+    const nextIncomeId = getDefaultIncomeScenarioForPersona(persona, nextMotherMode);
+    const nextAge = PERSONA_META_MAP[persona].defaultAge;
+    const chapterMeta = getChapterMapForPersona(persona, nextMotherMode)[prev.activeChapter];
+
+    return {
+      ...prev,
+      persona,
+      motherWorkMode: nextMotherMode,
+      launchMenuOpen: false,
+      selectedAge: nextAge,
+      selectedIncomeScenarioId: nextIncomeId,
+      activeTool: chapterMeta.defaultTool,
+      hudOverrides: {},
+      hudMetrics: deriveHudMetrics(
+        prev.activeChapter,
+        prev.scrollProgress,
+        {},
+        nextAge,
+        nextIncomeId,
+        persona,
+        nextMotherMode,
+      ),
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Existing Story, Tool, Citation & Telemetry Actions (100% Backwards-Compatible)
 // ---------------------------------------------------------------------------
 
 export function setActiveChapter(
   chapter: ChapterId,
   options?: { syncTool?: boolean; syncProgress?: boolean },
 ): void {
-  const meta = CHAPTER_MAP[chapter];
-  if (!meta) return;
-
   updateState((prev) => {
+    const chapterMap = getChapterMapForPersona(prev.persona, prev.motherWorkMode);
+    const meta = chapterMap[chapter];
+    if (!meta) return prev;
+
     const inRange =
       prev.scrollProgress >= meta.progressRange[0] &&
       prev.scrollProgress <= meta.progressRange[1];
@@ -176,6 +428,8 @@ export function setActiveChapter(
         prev.hudOverrides,
         prev.selectedAge,
         prev.selectedIncomeScenarioId,
+        prev.persona,
+        prev.motherWorkMode,
       ),
     };
   });
@@ -190,9 +444,10 @@ export function setScrollProgress(
     const nextChapter =
       options?.syncChapter === false ? prev.activeChapter : getChapterForProgress(clamped);
     const chapterChanged = nextChapter !== prev.activeChapter;
+    const chapterMap = getChapterMapForPersona(prev.persona, prev.motherWorkMode);
     const nextTool =
       chapterChanged && options?.syncToolOnChapterChange
-        ? CHAPTER_MAP[nextChapter].defaultTool
+        ? chapterMap[nextChapter].defaultTool
         : prev.activeTool;
 
     return {
@@ -206,6 +461,8 @@ export function setScrollProgress(
         prev.hudOverrides,
         prev.selectedAge,
         prev.selectedIncomeScenarioId,
+        prev.persona,
+        prev.motherWorkMode,
       ),
     };
   });
@@ -257,7 +514,7 @@ export function openCitationById(
   id: string,
   anchor?: { x: number; y: number },
 ): CitationSource | undefined {
-  const source = getCitationById(id);
+  const source = getCitationById(id, state.persona, state.motherWorkMode);
   if (source) {
     openCitation(source, anchor);
   }
@@ -294,6 +551,8 @@ export function setHudOverrides(overrides: Partial<HudMetrics>): void {
         merged,
         prev.selectedAge,
         prev.selectedIncomeScenarioId,
+        prev.persona,
+        prev.motherWorkMode,
       ),
     };
   });
@@ -309,6 +568,8 @@ export function resetHudOverrides(): void {
       {},
       prev.selectedAge,
       prev.selectedIncomeScenarioId,
+      prev.persona,
+      prev.motherWorkMode,
     ),
   }));
 }
@@ -324,6 +585,8 @@ export function setSelectedAge(age: number): void {
       prev.hudOverrides,
       clamped,
       prev.selectedIncomeScenarioId,
+      prev.persona,
+      prev.motherWorkMode,
     ),
   }));
 }
@@ -338,11 +601,19 @@ export function setSelectedIncomeScenario(scenarioId: string): void {
       prev.hudOverrides,
       prev.selectedAge,
       scenarioId,
+      prev.persona,
+      prev.motherWorkMode,
     ),
   }));
 }
 
 export const appStoreActions = {
+  setPersona,
+  setMotherWorkMode,
+  openLaunchMenu,
+  closeLaunchMenu,
+  startSimulation,
+  syncStoreFromUrl,
   setActiveChapter,
   setScrollProgress,
   setActiveTool,

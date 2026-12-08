@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { PersonaId } from '@/types';
 
 /**
  * Stylized architectural-diorama 3D house & dusk front yard for the First-Person
@@ -15,15 +16,21 @@ export interface HotspotDef {
   room: string;
   worldPos: THREE.Vector3;
   accentHex: string;
+  /** Optional persona filter; omitted means active for all 4 personas */
+  personas?: PersonaId[];
   /** Optional mesh reference for direct 3D raycasting clicks in Free-Look mode */
   hitMesh?: THREE.Object3D;
 }
 
 export interface HouseSceneHandle {
   root: THREE.Group;
+  familyGroup: THREE.Group;
+  soloGroup: THREE.Group;
+  femaleGroup: THREE.Group;
   hotspots: HotspotDef[];
   raycastTargets: THREE.Object3D[];
   occluders: THREE.Object3D[];
+  setPersona: (persona: PersonaId) => void;
   update: (elapsed: number, dt: number, scrollProgress: number, reducedMotion: boolean) => void;
   dispose: () => void;
 }
@@ -237,6 +244,21 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
   const root = new THREE.Group();
   root.name = 'FederalComplianceHouse';
 
+  // Dynamic persona-reactive prop groups (toggled cleanly without recreating WebGLRenderer)
+  const familyGroup = new THREE.Group();
+  familyGroup.name = 'FamilyOfFourProps';
+  root.add(familyGroup);
+
+  const soloGroup = new THREE.Group();
+  soloGroup.name = 'SoloHomeownerProps';
+  soloGroup.visible = false;
+  root.add(soloGroup);
+
+  const femaleGroup = new THREE.Group();
+  femaleGroup.name = 'FemalePreventiveProps';
+  femaleGroup.visible = false;
+  root.add(femaleGroup);
+
   const hotspots: HotspotDef[] = [];
   const raycastTargets: THREE.Object3D[] = [];
   const occluders: THREE.Object3D[] = [];
@@ -273,11 +295,18 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
     }),
   );
 
-  function addContactShadow(x: number, y: number, z: number, sx: number, sz: number): void {
+  function addContactShadow(
+    x: number,
+    y: number,
+    z: number,
+    sx: number,
+    sz: number,
+    parent: THREE.Object3D = root,
+  ): void {
     const m = new THREE.Mesh(planeGeo(sx, sz), shadowMat);
     m.rotation.x = -Math.PI / 2;
     m.position.set(x, y + 0.006, z);
-    root.add(m);
+    parent.add(m);
   }
 
   function registerHotspot(def: Omit<HotspotDef, 'worldPos'>, pos: [number, number, number], hitMesh?: THREE.Object3D): void {
@@ -289,9 +318,18 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
     if (hitMesh) {
       hitMesh.userData.hotspotRecId = def.recId;
       hitMesh.userData.hotspotLabel = def.shortTag;
+      hitMesh.userData.hotspotPersonas = def.personas;
       raycastTargets.push(hitMesh);
     }
     hotspots.push(hotspot);
+  }
+
+  function setPersona(persona: PersonaId): void {
+    const isFamily = persona === 'married-father' || persona === 'married-mother';
+    const isFemale = persona === 'married-mother' || persona === 'single-female';
+    familyGroup.visible = isFamily;
+    soloGroup.visible = !isFamily;
+    femaleGroup.visible = isFemale;
   }
 
   // Reusable architectural materials
@@ -467,7 +505,140 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
   addWall(-4.2, 0.36, -4.5, 2.0, 0.24, 1.82, makeStdMat({ color: '#e5e7eb', roughness: 0.9 })); // Mattress
   addWall(-3.82, 0.54, -4.5, 1.32, 0.12, 1.84, makeStdMat({ color: '#334155', roughness: 0.92 })); // Duvet
   addWall(-4.95, 0.6, -4.08, 0.38, 0.14, 0.68, makeStdMat({ color: '#f8fafc', roughness: 0.88 })); // Pillow 1
-  addWall(-4.95, 0.6, -4.92, 0.38, 0.14, 0.68, makeStdMat({ color: '#f8fafc', roughness: 0.88 })); // Pillow 2
+
+  // Family Bedroom Props (visible in married-father / married-mother):
+  // 2nd pillow, warm woven throw blanket, under-window family bench + bedside clock/kids-sleep card
+  {
+    const pillow2 = new THREE.Mesh(
+      boxGeo(0.38, 0.14, 0.68),
+      makeStdMat({ color: '#f1f5f9', roughness: 0.88 }),
+    );
+    pillow2.position.set(-4.95, 0.67, -4.92);
+    familyGroup.add(pillow2);
+
+    const throwBlanket = new THREE.Mesh(
+      boxGeo(0.42, 0.05, 1.86),
+      makeStdMat({ color: '#1e40af', roughness: 0.92 }),
+    );
+    throwBlanket.position.set(-3.36, 0.625, -4.5);
+    familyGroup.add(throwBlanket);
+
+    // Low under-window bedroom dresser / bench with spouse clock & kids' sleep schedule card (REC-145)
+    addContactShadow(-1.6, 0, -5.56, 1.28, 0.54, familyGroup);
+    const benchBody = new THREE.Mesh(boxGeo(1.16, 0.46, 0.44), matWarmOak);
+    benchBody.position.set(-1.6, 0.23, -5.56);
+    familyGroup.add(benchBody);
+
+    const famClockTex = makeCanvasTexture(reg, 256, 160, (ctx, w, h) => {
+      ctx.fillStyle = '#0b1220';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(4, 4, w - 8, h - 8);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText('FAMILY ROLL CALL', 26, 36);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 40px monospace';
+      ctx.fillText('05:45 AM', 26, 86);
+      ctx.fillStyle = '#10b981';
+      ctx.font = 'bold 18px monospace';
+      ctx.fillText('KIDS 9-12H / 8-10H', 22, 120);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '15px monospace';
+      ctx.fillText('REC-145 · CDC SLEEP', 26, 144);
+    });
+    const famBedsideCard = new THREE.Group();
+    famBedsideCard.position.set(-1.55, 0.61, -5.5);
+    famBedsideCard.rotation.y = -0.22;
+    famBedsideCard.rotation.x = -0.25;
+    const famCardBack = new THREE.Mesh(boxGeo(0.36, 0.24, 0.03), matDarkMetal);
+    const famCardFace = new THREE.Mesh(
+      planeGeo(0.32, 0.2),
+      makeStdMat({ map: famClockTex, emissiveMap: famClockTex, emissive: '#ffffff', emissiveIntensity: 0.95 }),
+    );
+    famCardFace.position.z = 0.017;
+    famBedsideCard.add(famCardBack, famCardFace);
+    familyGroup.add(famBedsideCard);
+
+    // Stacked children's bedtime storybooks on bench
+    const book1 = new THREE.Mesh(boxGeo(0.24, 0.04, 0.18), makeStdMat({ color: '#0ea5e9', roughness: 0.72 }));
+    book1.position.set(-1.95, 0.48, -5.54);
+    book1.rotation.y = 0.18;
+    const book2 = new THREE.Mesh(boxGeo(0.22, 0.035, 0.16), makeStdMat({ color: '#f59e0b', roughness: 0.72 }));
+    book2.position.set(-1.95, 0.518, -5.54);
+    book2.rotation.y = -0.1;
+    familyGroup.add(book1, book2);
+
+    registerHotspot(
+      {
+        id: 'hs-kids-sleep',
+        recId: 'REC-145',
+        shortTag: 'KIDS SLEEP · REC-145',
+        subtitle: '9–12h elementary & 8–10h teen bedtime protocol (CDC)',
+        room: 'Bedroom',
+        accentHex: '#38bdf8',
+        personas: ['married-father', 'married-mother'],
+      },
+      [-1.55, 0.88, -5.45],
+      famBedsideCard,
+    );
+  }
+
+  // Female Preventive Bedside Reminder Card (visible in married-mother & single-female: REC-131)
+  {
+    const wellWomanTex = makeCanvasTexture(reg, 256, 320, (ctx, w, h) => {
+      ctx.fillStyle = '#fdf2f8';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#9d174d';
+      ctx.fillRect(0, 0, w, 64);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 22px monospace';
+      ctx.fillText('WELL-WOMAN 40+', 26, 40);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 24px monospace';
+      ctx.fillText('MAMMOGRAM', 44, 114);
+      ctx.fillStyle = '#be185d';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText('BIENNIAL · GRADE B', 18, 152);
+      ctx.fillStyle = '#334155';
+      ctx.font = '18px monospace';
+      ctx.fillText('PAP / hrHPV q3-5y', 24, 200);
+      ctx.fillText('HRSA ANNUAL VISIT', 24, 232);
+      ctx.fillStyle = '#7c3aed';
+      ctx.font = 'bold 18px monospace';
+      ctx.fillText('REC-131 / REC-133', 28, 286);
+    });
+    const reminderCard = new THREE.Group();
+    reminderCard.position.set(-2.34, 0.72, -5.44);
+    reminderCard.rotation.y = -0.32;
+    reminderCard.rotation.x = -0.22;
+    const cardFrame = new THREE.Mesh(
+      boxGeo(0.22, 0.27, 0.018),
+      makeStdMat({ color: '#fbcfe8', roughness: 0.5 }),
+    );
+    const cardFace = new THREE.Mesh(
+      planeGeo(0.2, 0.25),
+      makeStdMat({ map: wellWomanTex, emissiveMap: wellWomanTex, emissive: '#ffffff', emissiveIntensity: 0.4 }),
+    );
+    cardFace.position.z = 0.011;
+    reminderCard.add(cardFrame, cardFace);
+    femaleGroup.add(reminderCard);
+
+    registerHotspot(
+      {
+        id: 'hs-mammogram-40',
+        recId: 'REC-131',
+        shortTag: 'MAMMOGRAM 40+ · REC-131',
+        subtitle: 'Biennial mammography 40–74 & well-woman visit (USPSTF)',
+        room: 'Bedroom',
+        accentHex: '#ec4899',
+        personas: ['married-mother', 'single-female'],
+      },
+      [-2.34, 1.02, -5.42],
+      reminderCard,
+    );
+  }
 
   // Nightstand + Glowing 06:00 Alarm Clock (REC-021)
   addContactShadow(-2.52, 0, -5.3, 0.72, 0.62);
@@ -828,6 +999,181 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
   addWall(6.88, 0, -2.25, 0.42, 0.68, 0.42, makeStdMat({ color: '#1d4ed8', roughness: 0.55 }));
   addWall(6.88, 0, -1.72, 0.42, 0.68, 0.42, makeStdMat({ color: '#15803d', roughness: 0.55 }));
 
+  // Family Kitchen Props (visible in married-father / married-mother):
+  // 1) Packed School Lunchboxes + Cold-Chain Ice Packs (REC-146) + Island Produce Crate
+  // 2) Enlarged Family Pantry Rack / Bulk Crates + 4× FEMA Emergency Water Jugs (REC-073)
+  {
+    const lunchGroup = new THREE.Group();
+    lunchGroup.position.set(5.48, 0.93, -5.46);
+    familyGroup.add(lunchGroup);
+
+    const lunchLabelTex = makeCanvasTexture(reg, 256, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#0284c7';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(6, 6, w - 12, h - 12);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 26px monospace';
+      ctx.fillText('SCHOOL LUNCH', 28, 52);
+      ctx.fillStyle = '#bae6fd';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText('ICE PACK <40°F', 34, 92);
+    });
+    const lunchBox1 = new THREE.Mesh(
+      boxGeo(0.28, 0.17, 0.21),
+      makeStdMat({ map: lunchLabelTex, roughness: 0.52 }),
+    );
+    lunchBox1.position.set(-0.18, 0.085, 0);
+    lunchBox1.rotation.y = 0.12;
+    const lunchBox2 = new THREE.Mesh(
+      boxGeo(0.28, 0.17, 0.21),
+      makeStdMat({ color: '#10b981', roughness: 0.52 }),
+    );
+    lunchBox2.position.set(0.18, 0.085, 0.03);
+    lunchBox2.rotation.y = -0.18;
+    // Blue freezer cold-chain gel pack beside boxes + insulated thermoses
+    const icePack = new THREE.Mesh(
+      boxGeo(0.14, 0.025, 0.1),
+      makeStdMat({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.25, roughness: 0.35 }),
+    );
+    icePack.position.set(0.01, 0.015, 0.12);
+    const thermos1 = new THREE.Mesh(cylGeo(0.036, 0.036, 0.18, 12), makeStdMat({ color: '#f59e0b', roughness: 0.35, metalness: 0.4 }));
+    thermos1.position.set(-0.34, 0.09, -0.06);
+    const thermos2 = new THREE.Mesh(cylGeo(0.036, 0.036, 0.18, 12), makeStdMat({ color: '#ec4899', roughness: 0.35, metalness: 0.4 }));
+    thermos2.position.set(0.35, 0.09, -0.04);
+    lunchGroup.add(lunchBox1, lunchBox2, icePack, thermos1, thermos2);
+
+    // Extra family bulk produce crate on kitchen island left side
+    const produceCrate = new THREE.Mesh(boxGeo(0.38, 0.14, 0.32), matWarmOak);
+    produceCrate.position.set(3.32, 1.01, -2.72);
+    produceCrate.rotation.y = 0.15;
+    familyGroup.add(produceCrate);
+    for (const [ox, oz, col] of [
+      [3.24, -2.76, '#ef4444'],
+      [3.35, -2.72, '#f97316'],
+      [3.42, -2.66, '#22c55e'],
+      [3.28, -2.64, '#eab308'],
+    ] as const) {
+      const fruit = new THREE.Mesh(
+        trackGeo(new THREE.SphereGeometry(0.045, 10, 10)),
+        makeStdMat({ color: col, roughness: 0.65 }),
+      );
+      fruit.position.set(ox, 1.09, oz);
+      familyGroup.add(fruit);
+    }
+
+    registerHotspot(
+      {
+        id: 'hs-school-lunch',
+        recId: 'REC-146',
+        shortTag: 'SCHOOL LUNCH · REC-146',
+        subtitle: 'USDA/FSIS cold-chain ice packs & youth allergen safety',
+        room: 'Kitchen',
+        accentHex: '#38bdf8',
+        personas: ['married-father', 'married-mother'],
+      },
+      [5.48, 1.3, -5.44],
+      lunchGroup,
+    );
+
+    // Enlarged Family Pantry Rack & 4× FEMA Emergency Water Jugs along East wall (X=6.82, Z=-3.25)
+    const pantryGroup = new THREE.Group();
+    pantryGroup.position.set(6.82, 0, -3.22);
+    familyGroup.add(pantryGroup);
+    addContactShadow(6.82, 0, -3.22, 0.85, 1.25, familyGroup);
+
+    // Metal shelving uprights & 3 shelves
+    for (const [px, pz] of [
+      [-0.28, -0.52],
+      [0.28, -0.52],
+      [-0.28, 0.52],
+      [0.28, 0.52],
+    ]) {
+      const post = new THREE.Mesh(cylGeo(0.016, 0.016, 1.72, 8), matDarkMetal);
+      post.position.set(px, 0.86, pz);
+      pantryGroup.add(post);
+    }
+    for (const sy of [0.62, 1.16, 1.66]) {
+      const shelf = new THREE.Mesh(boxGeo(0.6, 0.035, 1.08), matDarkMetal);
+      shelf.position.set(0, sy, 0);
+      pantryGroup.add(shelf);
+    }
+
+    // 4× Blue FEMA Emergency Water Jugs (bottom floor level + shelf 1)
+    const waterJugMat = makeStdMat({
+      color: '#0ea5e9',
+      emissive: '#0369a1',
+      emissiveIntensity: 0.18,
+      roughness: 0.25,
+      metalness: 0.08,
+    });
+    const jugCapMat = makeStdMat({ color: '#f8fafc', roughness: 0.5 });
+    const jugCoords: Array<[number, number, number]> = [
+      [-0.08, 0.21, -0.34],
+      [-0.08, 0.21, -0.11],
+      [-0.08, 0.21, 0.12],
+      [-0.08, 0.21, 0.35],
+    ];
+    for (const [jx, jy, jz] of jugCoords) {
+      const jug = new THREE.Mesh(boxGeo(0.28, 0.42, 0.19), waterJugMat);
+      jug.position.set(jx, jy, jz);
+      const cap = new THREE.Mesh(cylGeo(0.035, 0.035, 0.05, 10), jugCapMat);
+      cap.position.set(jx, jy + 0.23, jz);
+      pantryGroup.add(jug, cap);
+    }
+
+    // Family Bulk Pantry Crates on middle & upper shelves
+    const crateColors = ['#d97706', '#059669', '#2563eb', '#b45309'];
+    for (let i = 0; i < 4; i++) {
+      const crate = new THREE.Mesh(
+        boxGeo(0.46, 0.28, 0.44),
+        makeStdMat({ color: crateColors[i], roughness: 0.7 }),
+      );
+      crate.position.set(0, i < 2 ? 0.78 : 1.32, i % 2 === 0 ? -0.25 : 0.25);
+      pantryGroup.add(crate);
+    }
+
+    // Crisp FEMA 4x Water Kit Placard facing -X toward kitchen island
+    const femaWaterTex = makeCanvasTexture(reg, 256, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#071525';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(5, 5, w - 10, h - 10);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 26px monospace';
+      ctx.fillText('4x FEMA WATER', 24, 48);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText('12-56 GAL · 4P KIT', 18, 84);
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText('REC-073 · ROTATE 6M', 32, 112);
+    });
+    const waterPlacard = new THREE.Mesh(
+      planeGeo(0.68, 0.34),
+      makeStdMat({ map: femaWaterTex, emissiveMap: femaWaterTex, emissive: '#ffffff', emissiveIntensity: 0.55 }),
+    );
+    waterPlacard.rotation.y = -Math.PI / 2;
+    waterPlacard.position.set(-0.31, 0.62, 0);
+    pantryGroup.add(waterPlacard);
+
+    registerHotspot(
+      {
+        id: 'hs-fema-water-4x',
+        recId: 'REC-073',
+        shortTag: '4x WATER KIT · REC-073',
+        subtitle: '4-person 72h–2wk FEMA emergency water & pantry rotation',
+        room: 'Kitchen',
+        accentHex: '#0ea5e9',
+        personas: ['married-father', 'married-mother'],
+      },
+      [6.45, 1.12, -3.22],
+      pantryGroup,
+    );
+  }
+
   // =========================================================================
   // ZONE 3: BASEMENT / UTILITY BAY (09:15 AM — X: [1.5, 9.0], Z: [0.5, 7.0], Y = -0.32)
   // =========================================================================
@@ -1168,6 +1514,138 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
     alarmPuck,
   );
 
+  // Family Utility / Rec-Room Props (visible in married-father / married-mother):
+  // 1) Anchored Media Cabinet & TV with Heavy-Duty Steel Anti-Tip Straps (REC-159)
+  // 2) Child-Proof Cabinet Locks & High Locked Chemical / Button-Battery Shelf (REC-160)
+  {
+    const antiTipGroup = new THREE.Group();
+    antiTipGroup.position.set(7.28, UTIL_Y, 6.52);
+    familyGroup.add(antiTipGroup);
+    addContactShadow(7.28, UTIL_Y, 6.52, 1.15, 0.62, familyGroup);
+
+    // Media console cabinet + anchored flatscreen TV
+    const mediaCab = new THREE.Mesh(boxGeo(1.02, 0.62, 0.46), matDarkWood);
+    mediaCab.position.y = 0.31;
+    const tvStand = new THREE.Mesh(boxGeo(0.22, 0.14, 0.14), matDarkMetal);
+    tvStand.position.set(0, 0.68, 0.02);
+    const tvFrame = new THREE.Mesh(boxGeo(0.92, 0.56, 0.06), matDarkMetal);
+    tvFrame.position.set(0, 1.0, 0.02);
+
+    const tvAntiTipTex = makeCanvasTexture(reg, 256, 160, (ctx, w, h) => {
+      ctx.fillStyle = '#09111f';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#f97316';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(5, 5, w - 10, h - 10);
+      ctx.fillStyle = '#fb923c';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText('CPSC STURDY ACT', 34, 38);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 28px monospace';
+      ctx.fillText('TV ANTI-TIP', 32, 82);
+      ctx.fillStyle = '#10b981';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText('WALL STRAP LOCKED', 24, 118);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '15px monospace';
+      ctx.fillText('REC-159 · STUD ANCHOR', 34, 144);
+    });
+    const tvScreen = new THREE.Mesh(
+      planeGeo(0.84, 0.48),
+      makeStdMat({ map: tvAntiTipTex, emissiveMap: tvAntiTipTex, emissive: '#ffffff', emissiveIntensity: 0.72 }),
+    );
+    tvScreen.rotation.y = Math.PI;
+    tvScreen.position.set(0, 1.0, -0.015);
+
+    // High-visibility orange & steel V-straps bolted from TV & cabinet top into rear masonry wall
+    const strapMat = makeStdMat({ color: '#f97316', emissive: '#c2410c', emissiveIntensity: 0.25, roughness: 0.45 });
+    for (const sx of [-0.28, 0.28]) {
+      const strap = new THREE.Mesh(boxGeo(0.045, 0.36, 0.02), strapMat);
+      strap.position.set(sx, 1.18, 0.22);
+      strap.rotation.x = 0.62;
+      const bracket = new THREE.Mesh(boxGeo(0.09, 0.09, 0.03), matSteel);
+      bracket.position.set(sx, 1.32, 0.36);
+      antiTipGroup.add(strap, bracket);
+    }
+    antiTipGroup.add(mediaCab, tvStand, tvFrame, tvScreen);
+
+    registerHotspot(
+      {
+        id: 'hs-anti-tip-tv',
+        recId: 'REC-159',
+        shortTag: 'ANTI-TIP STRAP · REC-159',
+        subtitle: 'CPSC STURDY Act TV/dresser wall anchor & blind cords',
+        room: 'Utility Bay',
+        accentHex: '#f97316',
+        personas: ['married-father', 'married-mother'],
+      },
+      [7.28, UTIL_Y + 1.56, 6.44],
+      antiTipGroup,
+    );
+
+    // Child-Proof Locked Lower Cabinet + High Locked Chemical & Button-Battery Shelf (REC-160)
+    const childLockGroup = new THREE.Group();
+    childLockGroup.position.set(5.06, UTIL_Y, 6.66);
+    familyGroup.add(childLockGroup);
+
+    const lowCab = new THREE.Mesh(boxGeo(0.96, 0.84, 0.42), makeStdMat({ color: '#334155', roughness: 0.6 }));
+    lowCab.position.y = 0.42;
+    // Bright yellow child-proof safety latch straps across cabinet doors
+    const latchMat = makeStdMat({ color: '#facc15', emissive: '#ca8a04', emissiveIntensity: 0.25, roughness: 0.4 });
+    const latchBar = new THREE.Mesh(boxGeo(0.32, 0.06, 0.04), latchMat);
+    latchBar.position.set(0, 0.66, -0.22);
+    const latchLock = new THREE.Mesh(boxGeo(0.09, 0.11, 0.05), makeStdMat({ color: '#ef4444', roughness: 0.45 }));
+    latchLock.position.set(0, 0.66, -0.235);
+
+    // High out-of-reach chemical & Reese's Law button-battery shelf (Y = UTIL_Y + 1.92)
+    const highShelf = new THREE.Mesh(boxGeo(1.06, 0.05, 0.34), matWarmOak);
+    highShelf.position.set(0, 1.92, 0.04);
+    const chemBottle1 = new THREE.Mesh(cylGeo(0.06, 0.065, 0.24, 12), makeStdMat({ color: '#f59e0b', roughness: 0.45 }));
+    chemBottle1.position.set(-0.34, 2.06, 0.04);
+    const chemBottle2 = new THREE.Mesh(boxGeo(0.14, 0.26, 0.1), makeStdMat({ color: '#2563eb', roughness: 0.45 }));
+    chemBottle2.position.set(-0.12, 2.07, 0.04);
+    const batteryVault = new THREE.Mesh(boxGeo(0.28, 0.18, 0.2), makeStdMat({ color: '#dc2626', roughness: 0.42 }));
+    batteryVault.position.set(0.22, 2.03, 0.04);
+
+    const childLockTex = makeCanvasTexture(reg, 256, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(4, 4, w - 8, h - 8);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 24px monospace';
+      ctx.fillText('CHILD-PROOF LOCK', 16, 46);
+      ctx.fillStyle = '#dc2626';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText('HIGH CHEM + COIN CELL', 12, 82);
+      ctx.fillStyle = '#1e293b';
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText('REC-160 · REESE LAW', 32, 110);
+    });
+    const lockSign = new THREE.Mesh(
+      planeGeo(0.76, 0.36),
+      makeStdMat({ map: childLockTex, emissiveMap: childLockTex, emissive: '#ffffff', emissiveIntensity: 0.3 }),
+    );
+    lockSign.rotation.y = Math.PI;
+    lockSign.position.set(0, 1.54, 0.14);
+    childLockGroup.add(lowCab, latchBar, latchLock, highShelf, chemBottle1, chemBottle2, batteryVault, lockSign);
+
+    registerHotspot(
+      {
+        id: 'hs-child-locks',
+        recId: 'REC-160',
+        shortTag: 'CHILD LOCKS · REC-160',
+        subtitle: "Reese's Law button-battery & poison-proof locks (CPSC)",
+        room: 'Utility Bay',
+        accentHex: '#facc15',
+        personas: ['married-father', 'married-mother'],
+      },
+      [5.06, UTIL_Y + 1.72, 6.42],
+      childLockGroup,
+    );
+  }
+
   // =========================================================================
   // ZONE 4: HOME OFFICE (03:45 PM — X: [-6.5, 1.5], Z: [0.5, 7.2], Y = 0)
   // =========================================================================
@@ -1320,10 +1798,287 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
       subtitle: 'Federal tax filing & Pub 523 cost-basis log (IRS)',
       room: 'Home Office',
       accentHex: '#f59e0b',
+      personas: ['single-male', 'single-female'],
     },
     [-4.72, 1.56, 3.48],
     monLeft,
   );
+
+  // Family Home Office Props (visible in married-father / married-mother):
+  // 1) Dual-Monitor MFJ / 529 / Term Life & COPPA / Minor Freeze Screen Overlays (REC-177)
+  // 2) Kids' School FERPA & Homework Stack on desk (REC-169)
+  // 3) COPPA Parental-Control Tablet on desk (REC-151)
+  // 4) Term Life / 529 Estate Binder on credenza (REC-182)
+  {
+    const famMonitorLeftTex = makeCanvasTexture(reg, 512, 320, (ctx, w, h) => {
+      ctx.fillStyle = '#071222';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#0c2946';
+      ctx.fillRect(0, 0, w, 42);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 19px monospace';
+      ctx.fillText('IRS 1040 MFJ · $4,000 CTC · 529 / TERM LIFE', 12, 28);
+      ctx.strokeStyle = '#1e3a5f';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(16, 56, w - 32, 114);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 25px monospace';
+      ctx.fillText('MFJ SEC. 121 CAP: $500K', 28, 94);
+      ctx.fillStyle = '#34d399';
+      ctx.font = 'bold 18px monospace';
+      ctx.fillText('TAX SHIELD: -$7,437 vs. $37,006 HH SPEND', 28, 128);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '17px monospace';
+      ctx.fillText('529 PLANS (2 KIDS) · TERM LIFE 10–12x', 28, 156);
+      const bars: Array<[string, number, string]> = [
+        ['MFJ + CTC', 360, '#38bdf8'],
+        ['529 / HSA', 290, '#10b981'],
+        ['TERM LIFE', 410, '#a78bfa'],
+        ['4P HEALTH', 450, '#f59e0b'],
+      ];
+      bars.forEach(([lbl, width, col], i) => {
+        const y = 186 + i * 28;
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(16, y, w - 32, 18);
+        ctx.fillStyle = col;
+        ctx.fillRect(16, y, width, 18);
+        ctx.fillStyle = '#071222';
+        ctx.font = 'bold 13px monospace';
+        ctx.fillText(lbl, 22, y + 14);
+      });
+    });
+
+    const famMonitorRightTex = makeCanvasTexture(reg, 512, 320, (ctx, w, h) => {
+      ctx.fillStyle = '#06131f';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#11304a';
+      ctx.fillRect(0, 0, w, 42);
+      ctx.fillStyle = '#34d399';
+      ctx.font = 'bold 19px monospace';
+      ctx.fillText('COPPA (<13) · MINOR FREEZES · FAMILY VAULT', 12, 28);
+      const items = [
+        ['2 KIDS 3-BUREAU FREEZE', 'LOCKED', '#10b981'],
+        ['COPPA PARENTAL CONSENT', 'ACTIVE', '#38bdf8'],
+        ['SHARED PASSKEY VAULT', 'SYNCED', '#a78bfa'],
+        ['OSG <=3H SCREEN CURFEW', 'ENFORCED', '#f59e0b'],
+      ];
+      items.forEach(([label, val, col], idx) => {
+        const y = 66 + idx * 58;
+        ctx.fillStyle = '#0d1b2a';
+        ctx.fillRect(16, y, w - 32, 46);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = 'bold 17px monospace';
+        ctx.fillText(label, 28, y + 29);
+        ctx.fillStyle = col;
+        ctx.font = 'bold 18px monospace';
+        ctx.fillText(val, 352, y + 29);
+      });
+    });
+
+    const famMonLeftWrap = new THREE.Group();
+    famMonLeftWrap.position.set(-4.84, 1.24, 3.48);
+    famMonLeftWrap.rotation.y = -0.22;
+    const famMonLeftScreen = new THREE.Mesh(
+      planeGeo(0.78, 0.44),
+      makeStdMat({
+        map: famMonitorLeftTex,
+        emissiveMap: famMonitorLeftTex,
+        emissive: '#ffffff',
+        emissiveIntensity: 1.05,
+        roughness: 0.25,
+      }),
+    );
+    famMonLeftScreen.rotation.y = Math.PI / 2;
+    famMonLeftScreen.position.x = 0.032;
+    famMonLeftWrap.add(famMonLeftScreen);
+    familyGroup.add(famMonLeftWrap);
+
+    const famMonRightWrap = new THREE.Group();
+    famMonRightWrap.position.set(-4.84, 1.24, 2.56);
+    famMonRightWrap.rotation.y = 0.16;
+    const famMonRightScreen = new THREE.Mesh(
+      planeGeo(0.78, 0.44),
+      makeStdMat({
+        map: famMonitorRightTex,
+        emissiveMap: famMonitorRightTex,
+        emissive: '#ffffff',
+        emissiveIntensity: 1.05,
+        roughness: 0.25,
+      }),
+    );
+    famMonRightScreen.rotation.y = Math.PI / 2;
+    famMonRightScreen.position.x = 0.032;
+    famMonRightWrap.add(famMonRightScreen);
+    familyGroup.add(famMonRightWrap);
+
+    registerHotspot(
+      {
+        id: 'hs-mfj-1040',
+        recId: 'REC-177',
+        shortTag: 'MFJ 1040 / CTC · REC-177',
+        subtitle: 'Joint filing, $4,000 CTC & $500k Sec. 121 shield (IRS)',
+        room: 'Home Office',
+        accentHex: '#38bdf8',
+        personas: ['married-father', 'married-mother'],
+      },
+      [-4.72, 1.56, 3.48],
+      famMonLeftWrap,
+    );
+
+    // Kids' School FERPA & Homework Stack atop south desk corner
+    const ferpaStack = new THREE.Group();
+    ferpaStack.position.set(-4.42, 0.935, 3.84);
+    familyGroup.add(ferpaStack);
+
+    const hwBook1 = new THREE.Mesh(
+      boxGeo(0.24, 0.03, 0.3),
+      makeStdMat({ color: '#0284c7', roughness: 0.72 }),
+    );
+    hwBook1.rotation.y = 0.08;
+    const hwBook2 = new THREE.Mesh(
+      boxGeo(0.23, 0.028, 0.29),
+      makeStdMat({ color: '#10b981', roughness: 0.72 }),
+    );
+    hwBook2.position.y = 0.03;
+    hwBook2.rotation.y = -0.1;
+
+    const ferpaTex = makeCanvasTexture(reg, 256, 320, (ctx, w, h) => {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(0, 0, w, 58);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 24px monospace';
+      ctx.fillText('ED FERPA / HW', 26, 38);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText('DIRECTORY OPT-OUT', 20, 102);
+      ctx.fillText('2 KIDS HOMEWORK', 20, 138);
+      ctx.fillStyle = '#059669';
+      ctx.font = 'bold 18px monospace';
+      ctx.fillText('34 CFR 99 SIGNED', 20, 186);
+      ctx.fillStyle = '#475569';
+      ctx.font = '16px monospace';
+      ctx.fillText('REC-169 / REC-171', 26, 266);
+    });
+    const ferpaTopSheet = new THREE.Mesh(
+      boxGeo(0.22, 0.012, 0.28),
+      makeStdMat({ map: ferpaTex, roughness: 0.7 }),
+    );
+    ferpaTopSheet.position.y = 0.052;
+    ferpaTopSheet.rotation.y = 0.04;
+    const pencilCup = new THREE.Mesh(
+      cylGeo(0.038, 0.032, 0.1, 12),
+      makeStdMat({ color: '#f59e0b', roughness: 0.5 }),
+    );
+    pencilCup.position.set(0.16, 0.04, -0.14);
+    ferpaStack.add(hwBook1, hwBook2, ferpaTopSheet, pencilCup);
+
+    registerHotspot(
+      {
+        id: 'hs-ferpa-homework',
+        recId: 'REC-169',
+        shortTag: 'FERPA / HOMEWORK · REC-169',
+        subtitle: 'ED student record opt-out & daily homework coaching',
+        room: 'Home Office',
+        accentHex: '#38bdf8',
+        personas: ['married-father', 'married-mother'],
+      },
+      [-4.36, 1.18, 3.88],
+      ferpaStack,
+    );
+
+    // COPPA Parental-Control Tablet on desktop stand (REC-151)
+    const coppaTablet = new THREE.Group();
+    coppaTablet.position.set(-4.36, 0.91, 2.74);
+    coppaTablet.rotation.y = Math.PI / 2 - 0.25;
+    coppaTablet.rotation.x = -0.35;
+    familyGroup.add(coppaTablet);
+
+    const coppaTex = makeCanvasTexture(reg, 256, 180, (ctx, w, h) => {
+      ctx.fillStyle = '#071324';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(5, 5, w - 10, h - 10);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 22px monospace';
+      ctx.fillText('COPPA <13 LOCK', 28, 42);
+      ctx.fillStyle = '#10b981';
+      ctx.font = 'bold 26px monospace';
+      ctx.fillText('PARENTAL PIN', 28, 92);
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 18px monospace';
+      ctx.fillText('CURFEW 20:30 · ON', 26, 130);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '15px monospace';
+      ctx.fillText('REC-151 · FTC PRIVACY', 28, 160);
+    });
+    const tabBezel = new THREE.Mesh(boxGeo(0.28, 0.2, 0.018), matDarkMetal);
+    const tabScreen = new THREE.Mesh(
+      planeGeo(0.25, 0.17),
+      makeStdMat({ map: coppaTex, emissiveMap: coppaTex, emissive: '#ffffff', emissiveIntensity: 0.95 }),
+    );
+    tabScreen.position.z = 0.011;
+    coppaTablet.add(tabBezel, tabScreen);
+
+    registerHotspot(
+      {
+        id: 'hs-coppa-tablet',
+        recId: 'REC-151',
+        shortTag: 'COPPA TABLET · REC-151',
+        subtitle: 'FTC <13 verifiable parental consent & screen controls',
+        room: 'Home Office',
+        accentHex: '#38bdf8',
+        personas: ['married-father', 'married-mother'],
+      },
+      [-4.28, 1.15, 2.74],
+      coppaTablet,
+    );
+
+    // Term Life / 529 Estate Binder upright on office credenza (REC-182)
+    const termLifeTex = makeCanvasTexture(reg, 256, 320, (ctx, w, h) => {
+      ctx.fillStyle = '#1e1b4b';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(10, 10, w - 20, h - 20);
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 24px monospace';
+      ctx.fillText('TERM LIFE 10x', 30, 88);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 22px monospace';
+      ctx.fillText('+ UMBRELLA', 52, 128);
+      ctx.fillStyle = '#34d399';
+      ctx.font = 'bold 22px monospace';
+      ctx.fillText('529 PLANS ×2', 42, 186);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '16px monospace';
+      ctx.fillText('SPOUSAL + MINOR', 46, 238);
+      ctx.fillText('REC-182 / REC-180', 36, 272);
+    });
+    const termLifeBinder = new THREE.Mesh(
+      boxGeo(0.26, 0.34, 0.08),
+      makeStdMat({ map: termLifeTex, roughness: 0.52 }),
+    );
+    termLifeBinder.position.set(-2.12, 0.95, 0.96);
+    termLifeBinder.rotation.y = 0.25;
+    familyGroup.add(termLifeBinder);
+
+    registerHotspot(
+      {
+        id: 'hs-term-life-529',
+        recId: 'REC-182',
+        shortTag: 'TERM LIFE / 529 · REC-182',
+        subtitle: 'Breadwinner + homemaker term life, umbrella & 529s',
+        room: 'Home Office',
+        accentHex: '#a78bfa',
+        personas: ['married-father', 'married-mother'],
+      },
+      [-2.12, 1.24, 1.02],
+      termLifeBinder,
+    );
+  }
 
   registerHotspot(
     {
@@ -1504,7 +2259,7 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
   keyFob.rotation.y = 0.4;
   root.add(keyFob);
 
-  // Medical Clipboard: COLONOSCOPY — ADULT DRIVER REQUIRED (REC-006)
+  // Solo Medical Clipboard: COLONOSCOPY — ADULT DRIVER REQUIRED (REC-006, visible in soloGroup)
   const clipTex = makeCanvasTexture(reg, 256, 340, (ctx, w, h) => {
     ctx.fillStyle = '#f8fafc';
     ctx.fillRect(0, 0, w, h);
@@ -1530,7 +2285,7 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
   clipboardGroup.position.set(1.6, 1.05, 9.52);
   clipboardGroup.rotation.y = -Math.PI / 2;
   clipboardGroup.rotation.x = -0.38; // Tilted up toward camera for maximum legibility!
-  root.add(clipboardGroup);
+  soloGroup.add(clipboardGroup);
   const clipBack = new THREE.Mesh(boxGeo(0.32, 0.42, 0.02), matWarmOak);
   const clipPaper = new THREE.Mesh(
     planeGeo(0.28, 0.36),
@@ -1549,12 +2304,13 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
       subtitle: 'Post-sedation adult escort required (USPSTF)',
       room: 'Entry Hallway',
       accentHex: '#ef4444',
+      personas: ['single-male', 'single-female'],
     },
     [1.46, 1.32, 9.52],
     clipboardGroup,
   );
 
-  // Advance Directive & Financial POA Binder (REC-038)
+  // Solo Advance Directive & Financial POA Binder (REC-038, visible in soloGroup)
   const poaTex = makeCanvasTexture(reg, 256, 320, (ctx, w, h) => {
     ctx.fillStyle = '#1e3a5f';
     ctx.fillRect(0, 0, w, h);
@@ -1579,7 +2335,7 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
   );
   poaBinder.position.set(1.62, 0.905, 10.16);
   poaBinder.rotation.y = -0.35;
-  root.add(poaBinder);
+  soloGroup.add(poaBinder);
 
   registerHotspot(
     {
@@ -1589,12 +2345,13 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
       subtitle: 'No default spouse proxy — solo estate wall (NIA)',
       room: 'Entry Hallway',
       accentHex: '#a78bfa',
+      personas: ['single-male', 'single-female'],
     },
     [1.5, 1.15, 10.16],
     poaBinder,
   );
 
-  // Large Compliance Wall Calendar Packed with Red PTO Deadlines
+  // Solo Large Compliance Wall Calendar Packed with Red PTO Deadlines (visible in soloGroup)
   const calendarTex = makeCanvasTexture(reg, 512, 384, (ctx, w, h) => {
     ctx.fillStyle = '#f8fafc';
     ctx.fillRect(0, 0, w, h);
@@ -1634,7 +2391,290 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
     makeStdMat({ map: calendarTex, roughness: 0.72 }),
   );
   wallCalendar.position.set(2.08, 1.88, 9.55);
-  root.add(wallCalendar);
+  soloGroup.add(wallCalendar);
+
+  // Family Entry Hallway Props (visible in married-father / married-mother):
+  // 1) Reciprocal Spousal Escort / School Pickup Roster Clipboard (REC-136)
+  // 2) Family Reunification & Guardianship Binder (REC-163)
+  // 3) Family Wall Calendar with Pediatric Vaccines / Mammogram / Soccer Markers (REC-138)
+  // 4) Bright NHTSA High-Back Booster Seat (REC-157)
+  // 5) Two Kids' Backpacks on Mudroom Hooks + Kids' Sneakers
+  {
+    // Reciprocal Spousal Escort / School Pickup Roster Clipboard (replaces solo clipboard)
+    const famClipTex = makeCanvasTexture(reg, 256, 340, (ctx, w, h) => {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#0f766e';
+      ctx.fillRect(10, 14, w - 20, 48);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText('SPOUSAL ESCORT', 34, 45);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 18px monospace';
+      ctx.fillText('RECIPROCAL DRIVER', 26, 98);
+      ctx.fillStyle = '#0284c7';
+      ctx.font = 'bold 17px monospace';
+      ctx.fillText('SCHOOL PICKUP LIST', 22, 138);
+      ctx.fillStyle = '#334155';
+      ctx.font = '15px monospace';
+      ctx.fillText('[x] DAD  [x] MOM', 32, 182);
+      ctx.fillText('[x] SEDATION COVER', 28, 214);
+      ctx.fillText('[x] FMLA COORD', 28, 246);
+      ctx.fillStyle = '#0f766e';
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText('REC-136 / REC-163', 32, 294);
+    });
+    const famClipboard = new THREE.Group();
+    famClipboard.position.set(1.6, 1.05, 9.52);
+    famClipboard.rotation.y = -Math.PI / 2;
+    famClipboard.rotation.x = -0.38;
+    const fClipBack = new THREE.Mesh(boxGeo(0.32, 0.42, 0.02), matWarmOak);
+    const fClipPaper = new THREE.Mesh(
+      planeGeo(0.28, 0.36),
+      makeStdMat({ map: famClipTex, emissiveMap: famClipTex, emissive: '#ffffff', emissiveIntensity: 0.28, roughness: 0.7 }),
+    );
+    fClipPaper.position.z = 0.013;
+    const fClipMetal = new THREE.Mesh(boxGeo(0.11, 0.04, 0.03), matSteel);
+    fClipMetal.position.set(0, 0.19, 0.016);
+    famClipboard.add(fClipBack, fClipPaper, fClipMetal);
+    familyGroup.add(famClipboard);
+
+    registerHotspot(
+      {
+        id: 'hs-spousal-escort',
+        recId: 'REC-136',
+        shortTag: 'SPOUSAL ESCORT · REC-136',
+        subtitle: 'Reciprocal sedation driver & school pickup roster (WHD)',
+        room: 'Entry Hallway',
+        accentHex: '#10b981',
+        personas: ['married-father', 'married-mother'],
+      },
+      [1.46, 1.32, 9.52],
+      famClipboard,
+    );
+
+    // Family Ready Kids Reunification & Guardianship Binder (replaces solo POA binder)
+    const reunifyTex = makeCanvasTexture(reg, 256, 320, (ctx, w, h) => {
+      ctx.fillStyle = '#14532d';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(12, 12, w - 24, h - 24);
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = 'bold 22px monospace';
+      ctx.fillText('READY KIDS', 52, 96);
+      ctx.fillText('REUNIFICATION', 34, 132);
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 18px monospace';
+      ctx.fillText('& MINOR WILLS', 44, 184);
+      ctx.fillStyle = '#bbf7d0';
+      ctx.font = '16px monospace';
+      ctx.fillText('SCHOOL GO-BAGS', 48, 236);
+      ctx.fillText('REC-163 / REC-183', 36, 272);
+    });
+    const reunifyBinder = new THREE.Mesh(
+      boxGeo(0.28, 0.07, 0.34),
+      makeStdMat({ map: reunifyTex, roughness: 0.58 }),
+    );
+    reunifyBinder.position.set(1.62, 0.905, 10.16);
+    reunifyBinder.rotation.y = -0.35;
+    familyGroup.add(reunifyBinder);
+
+    registerHotspot(
+      {
+        id: 'hs-school-reunification',
+        recId: 'REC-163',
+        shortTag: 'REUNIFICATION · REC-163',
+        subtitle: 'FEMA Ready Kids school pickup registry & go-bags',
+        room: 'Entry Hallway',
+        accentHex: '#10b981',
+        personas: ['married-father', 'married-mother'],
+      },
+      [1.5, 1.15, 10.16],
+      reunifyBinder,
+    );
+
+    // Family Wall Calendar with Pediatric Vaccines / Mammogram / Soccer / PTA Markers (REC-138)
+    const famCalTex = makeCanvasTexture(reg, 512, 384, (ctx, w, h) => {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#0369a1';
+      ctx.fillRect(0, 0, w, 66);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 24px monospace';
+      ctx.fillText('FAMILY OF 4 · VAX / MAMMO / SOCCER', 14, 42);
+      const cols = 7;
+      const rows = 5;
+      const cw = (w - 28) / cols;
+      const ch = (h - 90) / rows;
+      const events: Record<number, [string, string]> = {
+        2: ['VAX', '#0ea5e9'],
+        4: ['SOCCER', '#10b981'],
+        6: ['DENTAL', '#f59e0b'],
+        8: ['MAMMO', '#ec4899'],
+        11: ['SOCCER', '#10b981'],
+        13: ['PTA', '#6366f1'],
+        15: ['PEDIAT', '#0ea5e9'],
+        18: ['SOCCER', '#10b981'],
+        20: ['TDAP', '#ef4444'],
+        22: ['DENTAL', '#f59e0b'],
+        25: ['SOCCER', '#10b981'],
+        27: ['SCHOOL', '#6366f1'],
+        29: ['FLU', '#0ea5e9'],
+      };
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const idx = r * cols + c + 1;
+          const x = 14 + c * cw;
+          const y = 78 + r * ch;
+          ctx.strokeStyle = '#cbd5e1';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x, y, cw, ch);
+          ctx.fillStyle = '#334155';
+          ctx.font = 'bold 14px monospace';
+          ctx.fillText(String(idx <= 31 ? idx : ''), x + 6, y + 18);
+          const ev = events[idx];
+          if (ev) {
+            ctx.fillStyle = ev[1];
+            ctx.fillRect(x + 4, y + 24, cw - 8, ch - 30);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 11px monospace';
+            ctx.fillText(ev[0], x + 7, y + 43);
+          }
+        }
+      }
+    });
+    const famCalendar = new THREE.Mesh(
+      boxGeo(0.04, 0.88, 1.18),
+      makeStdMat({ map: famCalTex, roughness: 0.72 }),
+    );
+    famCalendar.position.set(2.08, 1.88, 9.55);
+    familyGroup.add(famCalendar);
+
+    registerHotspot(
+      {
+        id: 'hs-well-child-vax',
+        recId: 'REC-138',
+        shortTag: 'WELL-CHILD VAX · REC-138',
+        subtitle: 'CDC child/teen immunization schedule & school logs (ACIP)',
+        room: 'Entry Hallway',
+        accentHex: '#38bdf8',
+        personas: ['married-father', 'married-mother'],
+      },
+      [1.92, 2.02, 9.55],
+      famCalendar,
+    );
+
+    // Bright NHTSA High-Back Booster Seat along East Hallway (X=1.55, Z=8.02)
+    const boosterGroup = new THREE.Group();
+    boosterGroup.position.set(1.55, 0, 8.02);
+    boosterGroup.rotation.y = -Math.PI / 2 - 0.18;
+    familyGroup.add(boosterGroup);
+    addContactShadow(1.55, 0, 8.02, 0.65, 0.65, familyGroup);
+
+    const matBoosterShell = makeStdMat({ color: '#0284c7', roughness: 0.48, metalness: 0.08 });
+    const matBoosterPad = makeStdMat({ color: '#f59e0b', roughness: 0.75 });
+    const matBeltGuide = makeStdMat({ color: '#dc2626', emissive: '#991b1b', emissiveIntensity: 0.25, roughness: 0.4 });
+    const seatBase = new THREE.Mesh(boxGeo(0.46, 0.16, 0.44), matBoosterShell);
+    seatBase.position.y = 0.08;
+    const seatBack = new THREE.Mesh(boxGeo(0.42, 0.56, 0.12), matBoosterShell);
+    seatBack.position.set(0, 0.42, -0.16);
+    seatBack.rotation.x = -0.12;
+    const headRest = new THREE.Mesh(boxGeo(0.38, 0.22, 0.14), matBoosterPad);
+    headRest.position.set(0, 0.72, -0.19);
+    // Side bolster wings & red belt-positioning shoulder clips
+    for (const sx of [-0.21, 0.21]) {
+      const wing = new THREE.Mesh(boxGeo(0.06, 0.34, 0.22), matBoosterPad);
+      wing.position.set(sx, 0.34, -0.02);
+      const arm = new THREE.Mesh(boxGeo(0.07, 0.08, 0.36), matBoosterShell);
+      arm.position.set(sx, 0.2, 0.02);
+      const redClip = new THREE.Mesh(boxGeo(0.08, 0.05, 0.08), matBeltGuide);
+      redClip.position.set(sx * 0.88, 0.62, -0.11);
+      boosterGroup.add(wing, arm, redClip);
+    }
+    const nhtsaTex = makeCanvasTexture(reg, 256, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(5, 5, w - 10, h - 10);
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 24px monospace';
+      ctx.fillText('NHTSA BOOSTER', 26, 48);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText('TO 4\'9" · BACK <13', 18, 86);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText('REC-157 · BELT FIT', 34, 114);
+    });
+    const nhtsaTag = new THREE.Mesh(
+      planeGeo(0.34, 0.17),
+      makeStdMat({ map: nhtsaTex, emissiveMap: nhtsaTex, emissive: '#ffffff', emissiveIntensity: 0.4 }),
+    );
+    nhtsaTag.position.set(0, 0.42, -0.092);
+    boosterGroup.add(seatBase, seatBack, headRest, nhtsaTag);
+
+    registerHotspot(
+      {
+        id: 'hs-booster-seat',
+        recId: 'REC-157',
+        shortTag: 'BOOSTER SEAT · REC-157',
+        subtitle: "NHTSA belt-positioning booster to 4'9\" & backseat <13",
+        room: 'Entry Hallway',
+        accentHex: '#f59e0b',
+        personas: ['married-father', 'married-mother'],
+      },
+      [1.42, 0.94, 8.02],
+      boosterGroup,
+    );
+
+    // Two Kids' Backpacks on Wooden Mudroom Hooks (East Wall South of Console: Z=11.05 & 11.55)
+    const hookRail = new THREE.Mesh(boxGeo(0.05, 0.14, 1.15), matWarmOak);
+    hookRail.position.set(2.08, 1.44, 11.3);
+    familyGroup.add(hookRail);
+
+    const packs: Array<{ z: number; bodyHex: string; pocketHex: string; scale: number }> = [
+      { z: 11.05, bodyHex: '#0ea5e9', pocketHex: '#facc15', scale: 0.88 }, // Elementary (~7)
+      { z: 11.55, bodyHex: '#e11d48', pocketHex: '#334155', scale: 1.04 }, // Adolescent (~13)
+    ];
+    for (const pk of packs) {
+      const hook = new THREE.Mesh(cylGeo(0.015, 0.015, 0.08, 8), matBrass);
+      hook.rotation.z = Math.PI / 2;
+      hook.position.set(2.04, 1.44, pk.z);
+      familyGroup.add(hook);
+
+      const bp = new THREE.Group();
+      bp.position.set(1.96, 1.16, pk.z);
+      bp.scale.setScalar(pk.scale);
+      const mainBag = new THREE.Mesh(
+        boxGeo(0.16, 0.42, 0.3),
+        makeStdMat({ color: pk.bodyHex, roughness: 0.78 }),
+      );
+      const frontPocket = new THREE.Mesh(
+        boxGeo(0.07, 0.2, 0.24),
+        makeStdMat({ color: pk.pocketHex, roughness: 0.72 }),
+      );
+      frontPocket.position.set(-0.1, -0.08, 0);
+      const refStrip = new THREE.Mesh(
+        boxGeo(0.015, 0.035, 0.24),
+        makeStdMat({ color: '#f8fafc', emissive: '#e2e8f0', emissiveIntensity: 0.4 }),
+      );
+      refStrip.position.set(-0.14, 0.04, 0);
+      bp.add(mainBag, frontPocket, refStrip);
+      familyGroup.add(bp);
+    }
+
+    // Two tiny pairs of kids' sneakers lined neatly under hooks
+    const kidShoeCols = ['#38bdf8', '#f43f5e'];
+    kidShoeCols.forEach((col, i) => {
+      for (const dz of [-0.08, 0.08]) {
+        const ks = new THREE.Mesh(boxGeo(0.2, 0.07, 0.09), makeStdMat({ color: col, roughness: 0.68 }));
+        ks.position.set(1.88, 0.035, 11.05 + i * 0.5 + dz);
+        familyGroup.add(ks);
+      }
+    });
+  }
 
   // Coat Rack on West Hallway Side
   const coatPost = new THREE.Mesh(cylGeo(0.032, 0.04, 1.78, 12), matDarkWood);
@@ -2014,6 +3054,121 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
     ladderGroup,
   );
 
+  // Family Front Porch & Yard Props (visible in married-father / married-mother):
+  // Two Kids' Bicycles (20" & 24") + Bright CPSC Youth Helmets + Soccer Ball & Play Cones (REC-161)
+  {
+    const yardKidsGroup = new THREE.Group();
+    yardKidsGroup.position.set(2.65, YARD_Y, 17.05);
+    familyGroup.add(yardKidsGroup);
+
+    const tireMat = makeStdMat({ color: '#111827', roughness: 0.88 });
+    const buildKidsBike = (
+      x: number,
+      z: number,
+      rotY: number,
+      scale: number,
+      frameHex: string,
+      helmetHex: string,
+    ): THREE.Group => {
+      const bike = new THREE.Group();
+      bike.position.set(x, 0, z);
+      bike.rotation.y = rotY;
+      bike.rotation.z = 0.08; // Slight kickstand lean
+      bike.scale.setScalar(scale);
+
+      const frameMat = makeStdMat({ color: frameHex, roughness: 0.35, metalness: 0.45 });
+      const wheelGeo = trackGeo(new THREE.TorusGeometry(0.26, 0.036, 10, 22));
+      const rearWheel = new THREE.Mesh(wheelGeo, tireMat);
+      rearWheel.position.set(-0.42, 0.28, 0);
+      const frontWheel = new THREE.Mesh(wheelGeo, tireMat);
+      frontWheel.position.set(0.42, 0.28, 0);
+
+      // Frame triangle + fork + seat post + handlebars
+      const downTube = new THREE.Mesh(cylGeo(0.02, 0.02, 0.62, 8), frameMat);
+      downTube.position.set(0.04, 0.48, 0);
+      downTube.rotation.z = -0.95;
+      const topTube = new THREE.Mesh(cylGeo(0.018, 0.018, 0.52, 8), frameMat);
+      topTube.position.set(-0.04, 0.64, 0);
+      topTube.rotation.z = Math.PI / 2 - 0.14;
+      const seatTube = new THREE.Mesh(cylGeo(0.018, 0.018, 0.56, 8), frameMat);
+      seatTube.position.set(-0.22, 0.54, 0);
+      seatTube.rotation.z = 0.24;
+      const fork = new THREE.Mesh(cylGeo(0.018, 0.018, 0.64, 8), frameMat);
+      fork.position.set(0.32, 0.56, 0);
+      fork.rotation.z = 0.3;
+      const seat = new THREE.Mesh(boxGeo(0.18, 0.05, 0.11), matDarkMetal);
+      seat.position.set(-0.28, 0.84, 0);
+      const handleBar = new THREE.Mesh(cylGeo(0.015, 0.015, 0.44, 8), matSteel);
+      handleBar.rotation.x = Math.PI / 2;
+      handleBar.position.set(0.24, 0.88, 0);
+
+      // Bright CPSC Youth Bike Helmet resting on handlebars!
+      const helmetShell = new THREE.Mesh(
+        trackGeo(new THREE.SphereGeometry(0.135, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62)),
+        makeStdMat({ color: helmetHex, emissive: helmetHex, emissiveIntensity: 0.18, roughness: 0.35 }),
+      );
+      helmetShell.position.set(0.22, 0.94, 0.1);
+      helmetShell.rotation.z = -0.25;
+      const helmetVisor = new THREE.Mesh(boxGeo(0.14, 0.025, 0.18), matDarkMetal);
+      helmetVisor.position.set(0.32, 0.93, 0.1);
+
+      bike.add(rearWheel, frontWheel, downTube, topTube, seatTube, fork, seat, handleBar, helmetShell, helmetVisor);
+      return bike;
+    };
+
+    const bikeKid1 = buildKidsBike(-0.35, -0.18, 0.65, 0.86, '#06b6d4', '#84cc16'); // 20" elementary
+    const bikeKid2 = buildKidsBike(0.42, 0.26, 0.42, 1.05, '#f97316', '#38bdf8'); // 24" adolescent
+    yardKidsGroup.add(bikeKid1, bikeKid2);
+    addContactShadow(2.3, YARD_Y, 16.87, 1.2, 0.75, familyGroup);
+    addContactShadow(3.07, YARD_Y, 17.31, 1.4, 0.85, familyGroup);
+
+    // Soccer ball & 2 orange youth agility cones on lawn
+    const soccerTex = makeCanvasTexture(reg, 128, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#0f172a';
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 4; c++) {
+          if ((r + c) % 2 === 0) {
+            ctx.beginPath();
+            ctx.arc(c * 32 + 16, r * 32 + 16, 10, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+    });
+    const soccerBall = new THREE.Mesh(
+      trackGeo(new THREE.SphereGeometry(0.13, 14, 12)),
+      makeStdMat({ map: soccerTex, roughness: 0.65 }),
+    );
+    soccerBall.position.set(-0.98, 0.13, 0.35);
+    yardKidsGroup.add(soccerBall);
+
+    const coneMat = makeStdMat({ color: '#fb923c', emissive: '#c2410c', emissiveIntensity: 0.22, roughness: 0.5 });
+    for (const [cx, cz] of [
+      [-1.32, 0.58],
+      [-0.62, 0.78],
+    ]) {
+      const cone = new THREE.Mesh(cylGeo(0.02, 0.095, 0.2, 12), coneMat);
+      cone.position.set(cx, 0.1, cz);
+      yardKidsGroup.add(cone);
+    }
+
+    registerHotspot(
+      {
+        id: 'hs-youth-helmets',
+        recId: 'REC-161',
+        shortTag: 'YOUTH HELMETS · REC-161',
+        subtitle: 'CPSC 16 CFR 1203 bike helmets & youth play safety',
+        room: 'Front Yard',
+        accentHex: '#84cc16',
+        personas: ['married-father', 'married-mother'],
+      },
+      [2.65, YARD_Y + 1.24, 17.05],
+      yardKidsGroup,
+    );
+  }
+
   // Distant Dusk Streetlamp & Neighborhood Silhouettes
   const pole = new THREE.Mesh(cylGeo(0.06, 0.09, 4.8, 10), matDarkMetal);
   pole.position.set(6.4, YARD_Y + 2.4, 21.4);
@@ -2089,9 +3244,13 @@ export function buildFirstPersonHouse(): HouseSceneHandle {
 
   return {
     root,
+    familyGroup,
+    soloGroup,
+    femaleGroup,
     hotspots,
     raycastTargets,
     occluders,
+    setPersona,
     update,
     dispose,
   };

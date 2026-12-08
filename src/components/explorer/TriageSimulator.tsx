@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -17,24 +17,25 @@ import {
 import { CitationLink } from '@/components/citations';
 import { getIncomeScenario } from '@/data/benchmarks';
 import {
-  FEDERAL_DATABASE,
-  RECOMMENDATION_MAP,
-  TRIAGE_TIERS,
+  getPersonaSummary,
+  getRecommendationsForPersona,
+  getTriageTiersForPersona,
 } from '@/data/database';
 import {
   resetHudOverrides,
   setHudOverrides,
-  useAppSelector,
+  useAppStore,
 } from '@/lib/appStore';
 import { cn } from '@/lib/cn';
-import type { RecommendationRecord, TriageTierId } from '@/types';
+import type { ResolvedRecommendation, TriageTierId } from '@/types';
+import {
+  formatRoleFocusCompact,
+  getPersonaShortModeLabel,
+  getRoleFocusChipStyle,
+  isMarriedPersona,
+} from './roleFormatting';
 
-const FULL_WAKING_HRS =
-  FEDERAL_DATABASE.aggregate_burden_summary.overall_all_records.waking_annual_hrs; // 1167.54
-const BASE_WAKING_HRS =
-  FEDERAL_DATABASE.aggregate_burden_summary.universal_plus_age_subset_baseline.waking_annual_hrs; // 1122.92
 const WAKING_YEAR_HRS = 6205; // 8,760 - 2,555 sleep
-const FULL_DAYTIME_RAW_HRS = 18.66; // 11.76 clinical + 6.90 contractor across 27 daytime recs
 const BASELINE_PTO_BANK = 14.0;
 
 function round1(n: number): number {
@@ -90,8 +91,7 @@ const TIER_ACCENTS: Record<
 type TierToggleMap = Record<TriageTierId, boolean>;
 
 export function TriageSimulator() {
-  const selectedIncomeScenarioId = useAppSelector((s) => s.selectedIncomeScenarioId);
-  const hudOverrides = useAppSelector((s) => s.hudOverrides);
+  const { persona, motherWorkMode, selectedIncomeScenarioId, hudOverrides } = useAppStore();
 
   const [enabledTiers, setEnabledTiers] = useState<TierToggleMap>({
     'tier-1': true,
@@ -104,34 +104,70 @@ export function TriageSimulator() {
   const [expandedTier, setExpandedTier] = useState<TriageTierId | null>(null);
   const [hasUserSynced, setHasUserSynced] = useState<boolean>(false);
 
+  // When persona or work mode changes, reset local HUD sync badge since store clears overrides
+  useEffect(() => {
+    setHasUserSynced(false);
+  }, [persona, motherWorkMode]);
+
+  const married = isMarriedPersona(persona);
+  const isSahmMother = persona === 'married-mother' && motherWorkMode === 'stay-at-home';
+
+  const triageTiers = useMemo(
+    () => getTriageTiersForPersona(persona, motherWorkMode),
+    [persona, motherWorkMode],
+  );
+  const activePersonaRecs = useMemo(
+    () => getRecommendationsForPersona(persona, motherWorkMode),
+    [persona, motherWorkMode],
+  );
+  const resolvedMap = useMemo(
+    () => new Map(activePersonaRecs.map((r) => [r.id, r])),
+    [activePersonaRecs],
+  );
+  const summary = useMemo(
+    () => getPersonaSummary(persona, motherWorkMode),
+    [persona, motherWorkMode],
+  );
   const incomeScenario = useMemo(
     () => getIncomeScenario(selectedIncomeScenarioId),
     [selectedIncomeScenarioId],
   );
+
+  const fullRecCount = summary.overall_all_records.record_count;
+  const baseRecCount = summary.universal_plus_age_subset_baseline.record_count;
+  const fullWakingHrs = summary.overall_all_records.waking_annual_hrs;
+  const baseWakingHrs = summary.universal_plus_age_subset_baseline.waking_annual_hrs;
+  const ptoAll = summary.pto_daytime_exposure.all_records;
+
+  const tiers12Recs = triageTiers[0].recordCountAll + triageTiers[1].recordCountAll;
+  const tiers12HrsAll = round2(triageTiers[0].wakingHrsAll + triageTiers[1].wakingHrsAll);
+  const tiers12WkAll = round2(tiers12HrsAll / 52);
+  const tiers12PctSaved = round1(((fullWakingHrs - tiers12HrsAll) / fullWakingHrs) * 100);
 
   const computeSimulation = (
     tiers: TierToggleMap,
     withConditional: boolean,
     stackPct: number,
   ) => {
-    const scopeRecs: RecommendationRecord[] = TRIAGE_TIERS.flatMap((t) =>
+    const scopeRecs: ResolvedRecommendation[] = triageTiers.flatMap((t) =>
       t.recIds
-        .map((id) => RECOMMENDATION_MAP[id])
-        .filter((r): r is RecommendationRecord =>
-          Boolean(r && (withConditional || r.classification.applicability !== 'conditional')),
+        .map((id) => resolvedMap.get(id))
+        .filter((r): r is ResolvedRecommendation =>
+          Boolean(r && (withConditional || r.applicability !== 'conditional')),
         ),
     );
 
-    const activeRecs: RecommendationRecord[] = TRIAGE_TIERS.filter((t) => tiers[t.id]).flatMap(
-      (t) =>
+    const activeRecs: ResolvedRecommendation[] = triageTiers
+      .filter((t) => tiers[t.id])
+      .flatMap((t) =>
         t.recIds
-          .map((id) => RECOMMENDATION_MAP[id])
-          .filter((r): r is RecommendationRecord =>
-            Boolean(r && (withConditional || r.classification.applicability !== 'conditional')),
+          .map((id) => resolvedMap.get(id))
+          .filter((r): r is ResolvedRecommendation =>
+            Boolean(r && (withConditional || r.applicability !== 'conditional')),
           ),
-    );
+      );
 
-    const tier3Group = TRIAGE_TIERS.find((t) => t.id === 'tier-3');
+    const tier3Group = triageTiers.find((t) => t.id === 'tier-3');
     const tier3WakingHrs =
       tiers['tier-3'] && tier3Group
         ? withConditional
@@ -141,7 +177,7 @@ export function TriageSimulator() {
 
     const rawWakingHrs = round2(
       activeRecs.reduce(
-        (sum, r) => sum + (r.time.mode === 'biological_sleep' ? 0 : r.time.annual_hrs),
+        (sum, r) => sum + (r.time.mode === 'biological_sleep' ? 0 : r.annual_hrs),
         0,
       ),
     );
@@ -149,11 +185,11 @@ export function TriageSimulator() {
     const effectiveWakingHrs = round2(Math.max(0, rawWakingHrs - habitStackSavedHrs));
     const effectiveHrsPerWeek = round2(effectiveWakingHrs / 52);
 
-    const annualUsd = activeRecs.reduce((sum, r) => sum + r.implications.est_annual_usd, 0);
+    const annualUsd = activeRecs.reduce((sum, r) => sum + r.est_annual_usd, 0);
 
-    // De-duplicate property/flood insurance already inside Census SMOC ($2,100 REC-096 + $900 REC-078)
+    // De-duplicate property/flood insurance already inside Census SMOC (REC-096 + REC-078 = $3,000 solo / $3,700 married father)
     const smocOverlapUsd = activeRecs.reduce((sum, r) => {
-      if (r.id === 'REC-096' || r.id === 'REC-078') return sum + r.implications.est_annual_usd;
+      if (r.id === 'REC-096' || r.id === 'REC-078') return sum + r.est_annual_usd;
       return sum;
     }, 0);
     const dedupAnnualUsd = Math.max(0, annualUsd - smocOverlapUsd);
@@ -161,12 +197,14 @@ export function TriageSimulator() {
       incomeScenario.postMortgageCashFlowUsd - dedupAnnualUsd,
     );
 
-    const isLegal = (r: RecommendationRecord) =>
+    const isLegal = (r: ResolvedRecommendation) =>
       r.classification.binding_status === 'statutory_mandatory' ||
       r.classification.binding_status === 'regulatory_conditional_mandatory';
-    const isClinical = (r: RecommendationRecord) =>
+    const isClinical = (r: ResolvedRecommendation) =>
       r.classification.rec_type === 'clinical_preventive_screening' ||
-      r.classification.rec_type === 'immunization';
+      r.classification.rec_type === 'immunization' ||
+      r.classification.rec_type === 'womens_preventive_health' ||
+      r.classification.rec_type === 'pediatric_and_adolescent_health';
 
     const totalLegal = scopeRecs.filter(isLegal).length;
     const activeLegal = activeRecs.filter(isLegal).length;
@@ -179,33 +217,36 @@ export function TriageSimulator() {
         r.time.mode === 'contractor_or_service_visit',
     );
     const daytimeRawHrs = round2(
-      daytimeRecs.reduce((sum, r) => sum + r.time.annual_hrs, 0),
+      daytimeRecs.reduce((sum, r) => sum + r.annual_hrs, 0),
     );
-    // Unbundled real calendar PTO days (~6.0 days at 18.66 raw daytime hrs);
-    // when Tier 2 bundling rules are applied without full-corpus sprawl, cut daytime clinical PTO ~45%.
-    const unbundledPtoDays = round1((daytimeRawHrs / FULL_DAYTIME_RAW_HRS) * 6.0);
-    const soloBundledPtoDays =
+    const denomDaytimeHrs = Math.max(1, ptoAll.tier_1_mode_subtotal_hrs);
+    const fullCalendarDays = Math.max(
+      ptoAll.grand_total_true_daytime_8h_pto_days,
+      round1((ptoAll.tier_1_true_daytime_subtotal_hrs / 8) * 1.4),
+    );
+    const unbundledPtoDays = round1((daytimeRawHrs / denomDaytimeHrs) * fullCalendarDays);
+    const bundledPtoDays =
       tiers['tier-2'] && !tiers['tier-4']
-        ? round1(Math.max(0.5, unbundledPtoDays * 0.48))
+        ? round1(Math.max(0.5, unbundledPtoDays * 0.52))
         : unbundledPtoDays;
-    const ptoDaysLeft = round1(Math.max(0, BASELINE_PTO_BANK - soloBundledPtoDays));
+    const ptoDaysLeft = round1(Math.max(0, BASELINE_PTO_BANK - bundledPtoDays));
 
     const riskCoveragePct = (Object.keys(TIER_RISK_WEIGHTS) as TriageTierId[]).reduce(
       (sum, tid) => sum + (tiers[tid] ? TIER_RISK_WEIGHTS[tid] : 0),
       0,
     );
 
-    const scopeMaxWaking = withConditional ? FULL_WAKING_HRS : BASE_WAKING_HRS;
+    const scopeMaxWaking = withConditional ? fullWakingHrs : baseWakingHrs;
     const wakingSavedVsFull = round2(Math.max(0, scopeMaxWaking - effectiveWakingHrs));
-    const wakingSavedPct = round1((wakingSavedVsFull / scopeMaxWaking) * 100);
+    const wakingSavedPct = scopeMaxWaking > 0 ? round1((wakingSavedVsFull / scopeMaxWaking) * 100) : 0;
 
     const mentalLoadPct = Math.min(
       99,
       Math.max(
         8,
         Math.round(
-          (activeRecs.length / scopeRecs.length) * 52 +
-            (effectiveWakingHrs / FULL_WAKING_HRS) * 46,
+          (activeRecs.length / Math.max(1, scopeRecs.length)) * 52 +
+            (effectiveWakingHrs / Math.max(1, fullWakingHrs)) * 46,
         ),
       ),
     );
@@ -232,7 +273,7 @@ export function TriageSimulator() {
       daytimeCount: daytimeRecs.length,
       daytimeRawHrs,
       unbundledPtoDays,
-      soloBundledPtoDays,
+      bundledPtoDays,
       ptoDaysLeft,
       riskCoveragePct,
       mentalLoadPct,
@@ -241,7 +282,17 @@ export function TriageSimulator() {
 
   const sim = useMemo(
     () => computeSimulation(enabledTiers, includeConditional, habitStackPct),
-    [enabledTiers, includeConditional, habitStackPct, incomeScenario],
+    [
+      enabledTiers,
+      includeConditional,
+      habitStackPct,
+      incomeScenario,
+      triageTiers,
+      resolvedMap,
+      fullWakingHrs,
+      baseWakingHrs,
+      ptoAll,
+    ],
   );
 
   const pushToHud = (next: ReturnType<typeof computeSimulation>) => {
@@ -273,7 +324,7 @@ export function TriageSimulator() {
     applyConfig(nextTiers, includeConditional, habitStackPct);
   };
 
-  const handleResetFull130 = () => {
+  const handleResetFullCorpus = () => {
     const allOn: TierToggleMap = {
       'tier-1': true,
       'tier-2': true,
@@ -295,6 +346,13 @@ export function TriageSimulator() {
     !enabledTiers['tier-4'];
 
   const hasActiveOverrides = Object.keys(hudOverrides).length > 0;
+
+  const protocolLabel =
+    persona === 'married-father'
+      ? 'Father Protocol:'
+      : persona === 'married-mother'
+        ? 'Mother Protocol:'
+        : 'Solo Protocol:';
 
   return (
     <div className="space-y-6">
@@ -322,7 +380,7 @@ export function TriageSimulator() {
                   : 'border-slate-700/80 bg-slate-900/80 text-slate-300 hover:border-emerald-400/50 hover:text-white',
               )}
             >
-              Tiers 1+2 Escape Hatch (3.28h/wk)
+              Tiers 1+2 Escape Hatch ({tiers12WkAll.toFixed(2)}h/wk)
             </button>
             <button
               type="button"
@@ -381,7 +439,7 @@ export function TriageSimulator() {
                     : 'text-slate-400 hover:text-slate-200',
                 )}
               >
-                All 130 (incl. Conditional)
+                All {fullRecCount} (incl. Conditional)
               </button>
               <button
                 type="button"
@@ -393,17 +451,17 @@ export function TriageSimulator() {
                     : 'text-slate-400 hover:text-slate-200',
                 )}
               >
-                107 Baseline (Univ + Age)
+                {baseRecCount} Baseline (Univ + Age)
               </button>
             </div>
 
             <button
               type="button"
-              onClick={handleResetFull130}
+              onClick={handleResetFullCorpus}
               className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-950/40 px-3 py-1.5 font-mono text-[11px] font-medium text-amber-200 hover:border-amber-400 hover:bg-amber-500/25 hover:text-white transition-colors cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset HUD to Full 130</span>
+              <span>Reset HUD to Full {fullRecCount}</span>
             </button>
 
             {hasActiveOverrides && (
@@ -452,14 +510,14 @@ export function TriageSimulator() {
               <span className="text-sm font-normal text-slate-400">/{sim.scopeCount}</span>
             </div>
             <div className="mt-1 font-mono text-[11px] text-slate-300">
-              {round1((sim.activeCount / sim.scopeCount) * 100)}% of federal corpus
+              {round1((sim.activeCount / Math.max(1, sim.scopeCount)) * 100)}% of active role
             </div>
           </div>
 
           {/* Annual USD */}
           <div className="rounded-xl border border-slate-700/80 bg-slate-900/80 p-3.5">
             <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-slate-400">
-              <span>Annual Direct USD</span>
+              <span>{married ? 'Role Assigned USD' : 'Annual Direct USD'}</span>
               <DollarSign className="h-3.5 w-3.5 text-emerald-400" />
             </div>
             <div className="mt-1.5 font-mono text-2xl font-bold text-ivory">
@@ -470,18 +528,31 @@ export function TriageSimulator() {
             </div>
           </div>
 
-          {/* PTO Days Impact */}
+          {/* PTO / Daytime Visits Impact */}
           <div className="rounded-xl border border-slate-700/80 bg-slate-900/80 p-3.5">
             <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-slate-400">
-              <span>Weekday PTO Burn</span>
+              <span>{isSahmMother ? 'Daytime Visit Load' : 'Weekday PTO Burn'}</span>
               <CalendarClock className="h-3.5 w-3.5 text-sky-400" />
             </div>
             <div className="mt-1.5 font-mono text-2xl font-bold text-ivory">
-              {sim.soloBundledPtoDays.toFixed(1)}
-              <span className="text-xs font-normal text-slate-400 ml-1">days</span>
+              {isSahmMother ? (
+                <>
+                  {sim.daytimeRawHrs.toFixed(1)}
+                  <span className="text-xs font-normal text-slate-400 ml-1">hrs</span>
+                </>
+              ) : (
+                <>
+                  {sim.bundledPtoDays.toFixed(1)}
+                  <span className="text-xs font-normal text-slate-400 ml-1">days</span>
+                </>
+              )}
             </div>
             <div className="mt-1 font-mono text-[11px] text-slate-400">
-              {sim.daytimeCount} daytime visits ({sim.daytimeRawHrs.toFixed(1)}h raw)
+              {sim.daytimeCount} daytime visits (
+              {isSahmMother
+                ? `${round1(sim.daytimeRawHrs / 8).toFixed(1)}× 8h days`
+                : `${sim.daytimeRawHrs.toFixed(1)}h raw`}
+              )
             </div>
           </div>
 
@@ -512,7 +583,7 @@ export function TriageSimulator() {
                 </span>
               ) : (
                 <span className="text-emerald-300">
-                  Law {sim.activeLegal}/{sim.totalLegal} · Clin {sim.activeClinical}/
+                  Law {sim.activeLegal}/{sim.totalLegal} · Health {sim.activeClinical}/
                   {sim.totalClinical}
                 </span>
               )}
@@ -529,12 +600,17 @@ export function TriageSimulator() {
                 {isEscapeHatch && includeConditional ? (
                   <>
                     <strong className="text-emerald-300">
-                      Tiers 1+2 Escape Hatch Active:
+                      {getPersonaShortModeLabel(persona, motherWorkMode)} · Tiers 1+2 Escape Hatch:
                     </strong>{' '}
-                    97/130 directives (100% legal + clinical shield) in just{' '}
-                    <strong className="font-mono text-amber-200">170.81h/yr (3.28h/wk)</strong> —
-                    reclaiming <strong className="font-mono text-emerald-300">996.73h/yr</strong>{' '}
-                    (85.4% of waking load).
+                    {tiers12Recs}/{fullRecCount} directives (100% legal + preventive shield) in just{' '}
+                    <strong className="font-mono text-amber-200">
+                      {tiers12HrsAll.toFixed(2)}h/yr ({tiers12WkAll.toFixed(2)}h/wk)
+                    </strong>{' '}
+                    — reclaiming{' '}
+                    <strong className="font-mono text-emerald-300">
+                      {(fullWakingHrs - tiers12HrsAll).toFixed(2)}h/yr ({tiers12PctSaved}%)
+                    </strong>
+                    .
                   </>
                 ) : (
                   <>
@@ -580,13 +656,16 @@ export function TriageSimulator() {
             <div
               className="h-full rounded-full bg-gradient-to-r from-red-500 via-emerald-400 to-amber-400 transition-all duration-300"
               style={{
-                width: `${Math.min(100, (sim.effectiveWakingHrs / sim.scopeMaxWaking) * 100)}%`,
+                width: `${Math.min(100, (sim.effectiveWakingHrs / Math.max(1, sim.scopeMaxWaking)) * 100)}%`,
               }}
             />
           </div>
           <div className="mt-1.5 flex justify-between font-mono text-[10px] text-slate-400">
             <span>0h</span>
-            <span>Tiers 1+2 Benchmark: 170.81h (14.6%)</span>
+            <span>
+              Tiers 1+2 Benchmark: {tiers12HrsAll.toFixed(2)}h (
+              {round1((tiers12HrsAll / Math.max(1, fullWakingHrs)) * 100)}%)
+            </span>
             <span>Full Scope: {sim.scopeMaxWaking.toFixed(2)}h (100%)</span>
           </div>
         </div>
@@ -594,18 +673,15 @@ export function TriageSimulator() {
 
       {/* 4 Interactive Triage Tier Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {TRIAGE_TIERS.map((tier) => {
+        {triageTiers.map((tier) => {
           const isEnabled = enabledTiers[tier.id];
           const accent = TIER_ACCENTS[tier.id];
           const isExpanded = expandedTier === tier.id;
 
           const tierRecs = tier.recIds
-            .map((id) => RECOMMENDATION_MAP[id])
-            .filter((r): r is RecommendationRecord =>
-              Boolean(
-                r &&
-                  (includeConditional || r.classification.applicability !== 'conditional'),
-              ),
+            .map((id) => resolvedMap.get(id))
+            .filter((r): r is ResolvedRecommendation =>
+              Boolean(r && (includeConditional || r.applicability !== 'conditional')),
             );
 
           const tierHrsRaw = includeConditional ? tier.wakingHrsAll : tier.wakingHrsBaseline;
@@ -671,13 +747,13 @@ export function TriageSimulator() {
                   </button>
                 </div>
 
-                {/* Mandate & Solo Execution Rule */}
+                {/* Mandate & Role-Tailored Execution Rule */}
                 <p className="mt-2.5 text-xs leading-relaxed text-slate-200">
                   {tier.operationalMandate}
                 </p>
                 <p className="mt-2 rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2 text-[11px] leading-relaxed text-slate-300">
                   <strong className="font-mono uppercase tracking-wider text-[10px] text-amber-300 mr-1.5">
-                    Solo Protocol:
+                    {protocolLabel}
                   </strong>
                   {tier.soloExecutionRule}
                 </p>
@@ -725,7 +801,6 @@ export function TriageSimulator() {
                       value={habitStackPct}
                       onChange={(e) => {
                         const val = Number(e.target.value);
-                        // Automatically turn on Tier 3 when user adjusts its stacking slider
                         const nextTiers = enabledTiers['tier-3']
                           ? enabledTiers
                           : { ...enabledTiers, 'tier-3': true };
@@ -735,14 +810,27 @@ export function TriageSimulator() {
                     />
                     <div className="mt-1 flex justify-between font-mono text-[10px] text-slate-400">
                       <span>0% (Sequential · {tierHrsRaw.toFixed(0)}h)</span>
-                      <span>20% (Batch-Cook + Social Run)</span>
+                      <span>20% ({married ? 'Family Batch + Youth Sports' : 'Batch-Cook + Social Run'})</span>
                       <span>40% (Max Stack · {round2(tierHrsRaw * 0.6).toFixed(0)}h)</span>
                     </div>
                     <p className="mt-2 text-[11px] text-slate-300 leading-relaxed">
-                      Stacks batch meal prep + food safety (<CitationLink id="REC-004" />,{' '}
-                      <CitationLink id="REC-031" />) and running/cycling clubs for aerobic + social (
-                      <CitationLink id="REC-001" />, <CitationLink id="REC-026" />) instead of
-                      running 932.57h sequentially.
+                      {married ? (
+                        <>
+                          Stacks Sunday batch dinners into school lunches (
+                          <CitationLink id="REC-004" />, <CitationLink id="REC-146" />) and family
+                          active outings covering adult fitness + youth 60-min movement + social
+                          connection (<CitationLink id="REC-001" />, <CitationLink id="REC-144" />,{' '}
+                          <CitationLink id="REC-026" />) instead of running{' '}
+                          {tierHrsRaw.toFixed(2)}h sequentially.
+                        </>
+                      ) : (
+                        <>
+                          Stacks batch meal prep + food safety (<CitationLink id="REC-004" />,{' '}
+                          <CitationLink id="REC-031" />) and running/cycling clubs for aerobic +
+                          social (<CitationLink id="REC-001" />, <CitationLink id="REC-026" />)
+                          instead of running {tierHrsRaw.toFixed(2)}h sequentially.
+                        </>
+                      )}
                     </p>
                   </div>
                 )}
@@ -779,14 +867,24 @@ export function TriageSimulator() {
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <CitationLink id={rec.id} variant="badge" />
-                            {rec.classification.applicability === 'conditional' && (
+                            {rec.applicability === 'conditional' && (
                               <span className="rounded bg-purple-950/80 border border-purple-500/40 px-1 py-0.5 font-mono text-[9px] text-purple-200">
                                 [C]
                               </span>
                             )}
-                            {rec.classification.applicability === 'age_subset' && (
+                            {rec.applicability === 'age_subset' && (
                               <span className="rounded bg-sky-950/80 border border-sky-500/40 px-1 py-0.5 font-mono text-[9px] text-sky-200">
                                 [A]
+                              </span>
+                            )}
+                            {married && (
+                              <span
+                                className={cn(
+                                  'rounded border px-1 py-0.5 font-mono text-[9px]',
+                                  getRoleFocusChipStyle(rec.role_focus),
+                                )}
+                              >
+                                {formatRoleFocusCompact(rec.role_focus)}
                               </span>
                             )}
                             <span className="text-slate-100 font-medium leading-snug">
@@ -798,11 +896,11 @@ export function TriageSimulator() {
                           <div className="text-amber-200">
                             {rec.time.mode === 'biological_sleep'
                               ? '2,555h sleep'
-                              : `${rec.time.annual_hrs.toFixed(2)}h`}
+                              : `${rec.annual_hrs.toFixed(2)}h`}
                           </div>
-                          {rec.implications.est_annual_usd > 0 && (
+                          {rec.est_annual_usd > 0 && (
                             <div className="text-emerald-300">
-                              ${rec.implications.est_annual_usd.toLocaleString()}
+                              ${rec.est_annual_usd.toLocaleString()}
                             </div>
                           )}
                         </div>

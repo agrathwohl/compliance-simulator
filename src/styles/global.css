@@ -220,6 +220,20 @@ input[type="range"].tactical-slider:focus-visible {
   animation: pulse-soft 2.6s ease-in-out infinite;
 }
 
+/* Persona-accent editorial top borders & subtle glows */
+.persona-border-sky {
+  border-top-color: rgba(56, 189, 248, 0.8);
+}
+.persona-border-amber {
+  border-top-color: rgba(245, 158, 11, 0.8);
+}
+.persona-border-emerald {
+  border-top-color: rgba(16, 185, 129, 0.8);
+}
+.persona-border-violet {
+  border-top-color: rgba(167, 139, 250, 0.8);
+}
+
 /* Reduced Motion Respect */
 @media (prefers-reduced-motion: reduce) {
   *,

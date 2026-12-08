@@ -12,23 +12,41 @@ import {
   FileCode2,
   FileText,
   Globe,
+  Info,
   Link2,
   Maximize2,
   Minimize2,
   RefreshCw,
   ShieldAlert,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
-import { getRecById, getTriageTierForRec } from '@/data/database';
+import {
+  PERSONA_META_LIST,
+  PERSONA_META_MAP,
+  getCitationById,
+  getRecById,
+  getRecommendationsForPersona,
+  getTriageTierForRec,
+} from '@/data/database';
 import {
   closeCitationDrawer,
   openCitation,
-  useAppSelector,
+  useAppStore,
 } from '@/lib/appStore';
 import { cn } from '@/lib/cn';
 import { withBase } from '@/lib/paths';
-import type { BindingStatus, CitationSource, RecommendationRecord } from '@/types';
+import type {
+  BindingStatus,
+  CitationSource,
+  FamilyRecommendationRecord,
+  HouseholdCostBearer,
+  MotherWorkMode,
+  PersonaId,
+  ResolvedRecommendation,
+  RoleFocus,
+} from '@/types';
 
 type DrawerTab = 'dossier' | 'frame' | 'archive';
 
@@ -40,7 +58,62 @@ function formatSnake(val: string): string {
     .replace(/\buspstf\b/gi, 'USPSTF')
     .replace(/\baca\b/gi, 'ACA')
     .replace(/\bdiy\b/gi, 'DIY')
+    .replace(/\bk12\b/gi, 'K-12')
     .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function formatRoleFocus(focus: RoleFocus): string {
+  switch (focus) {
+    case 'father_primary':
+      return 'Father Primary';
+    case 'mother_primary':
+      return 'Mother Primary';
+    case 'shared_spousal':
+      return 'Shared Spousal';
+    case 'father_support_for_family':
+      return 'Father Supporting Wife/Kids';
+    case 'mother_support_for_family':
+      return 'Mother Supporting Family';
+    case 'individual':
+    default:
+      return 'Individual';
+  }
+}
+
+function formatCostBearer(bearer: HouseholdCostBearer): string {
+  return bearer === 'joint_household' ? 'Joint Household' : 'Self';
+}
+
+function getPersonaBadgeStyle(persona: PersonaId): string {
+  switch (persona) {
+    case 'married-father':
+      return 'border-sky-400/50 bg-sky-950/75 text-sky-200';
+    case 'married-mother':
+      return 'border-emerald-400/50 bg-emerald-950/75 text-emerald-200';
+    case 'single-female':
+      return 'border-violet-400/50 bg-violet-950/75 text-violet-200';
+    case 'single-male':
+    default:
+      return 'border-amber-400/50 bg-amber-950/75 text-amber-200';
+  }
+}
+
+function getRoleFocusBadgeStyle(focus: RoleFocus): string {
+  switch (focus) {
+    case 'father_primary':
+      return 'border-sky-500/45 bg-sky-950/65 text-sky-200';
+    case 'mother_primary':
+      return 'border-emerald-500/45 bg-emerald-950/65 text-emerald-200';
+    case 'shared_spousal':
+      return 'border-amber-500/45 bg-amber-950/65 text-amber-200';
+    case 'father_support_for_family':
+      return 'border-cyan-500/45 bg-cyan-950/65 text-cyan-200';
+    case 'mother_support_for_family':
+      return 'border-teal-500/45 bg-teal-950/65 text-teal-200';
+    case 'individual':
+    default:
+      return 'border-slate-600/70 bg-slate-900/80 text-slate-300';
+  }
 }
 
 function getBindingBadgeStyle(status: BindingStatus): string {
@@ -63,6 +136,32 @@ function getBindingBadgeStyle(status: BindingStatus): string {
   }
 }
 
+function getActiveRoleLabel(persona: PersonaId, motherWorkMode: MotherWorkMode): string {
+  const meta = PERSONA_META_MAP[persona];
+  if (persona === 'married-mother') {
+    return `${meta.name} · ${motherWorkMode === 'part-time' ? 'Part-Time 20h' : 'Stay-at-Home'}`;
+  }
+  if (persona === 'married-father') {
+    return `${meta.name} · ${motherWorkMode === 'part-time' ? 'PT Wife Mode' : 'SAHM Mode'}`;
+  }
+  return meta.name;
+}
+
+function getActivePersonasForRec(rec: FamilyRecommendationRecord): string[] {
+  const labels: string[] = [];
+  for (const meta of PERSONA_META_LIST) {
+    if (rec.persona_profiles[meta.id] !== null) {
+      labels.push(meta.name);
+    } else if (
+      meta.id === 'married-mother' &&
+      rec.mother_work_mode_delta?.mode_change === 'activate'
+    ) {
+      labels.push('Married Mother (Part-Time)');
+    }
+  }
+  return labels;
+}
+
 /**
  * Extracts relevant paragraphs/sections from a local markdown audit report matching a citation.
  */
@@ -72,7 +171,6 @@ function extractRelevantMarkdownExcerpt(
 ): string {
   const lines = markdown.split('\n');
 
-  // If this is a primary report citation, show the opening synthesis excerpt cleanly.
   if (citation.kind === 'report') {
     return lines.slice(0, 95).join('\n');
   }
@@ -94,7 +192,6 @@ function extractRelevantMarkdownExcerpt(
       // ignore invalid URL parsing
     }
   }
-  // Also try distinctive title words
   const titleWords = citation.title
     .replace(/[^a-zA-Z0-9\s-]/g, ' ')
     .split(/\s+/)
@@ -157,20 +254,31 @@ function useCopyState() {
 function SourceDossierTab({
   citation,
   rec,
+  resolvedRec,
+  persona,
+  motherWorkMode,
   copiedKey,
   onCopy,
 }: {
   citation: CitationSource;
-  rec: RecommendationRecord | undefined;
+  rec: FamilyRecommendationRecord | undefined;
+  resolvedRec: ResolvedRecommendation | undefined;
+  persona: PersonaId;
+  motherWorkMode: MotherWorkMode;
   copiedKey: string | null;
   onCopy: (key: string, text: string) => void;
 }) {
-  const tier = rec ? getTriageTierForRec(rec.id) : undefined;
+  const tier = rec ? getTriageTierForRec(rec.id, persona, motherWorkMode) : undefined;
   const resolvedUrl = withBase(citation.url);
   const fullDisplayUrl =
     resolvedUrl.startsWith('/') && typeof window !== 'undefined'
       ? `${window.location.origin}${resolvedUrl}`
       : resolvedUrl;
+
+  const effectiveApplicability = resolvedRec?.applicability ?? rec?.classification.applicability;
+  const effectiveCondition = resolvedRec?.condition_note ?? rec?.classification.condition;
+  const activeRoleLabel = getActiveRoleLabel(persona, motherWorkMode);
+  const eligiblePersonas = rec ? getActivePersonasForRec(rec) : [];
 
   return (
     <div className="space-y-4">
@@ -197,7 +305,7 @@ function SourceDossierTab({
         )}
 
         {/* Classification Badges for REC-* */}
-        {rec && (
+        {rec && effectiveApplicability && (
           <div className="mt-3 flex flex-wrap gap-1.5">
             <span
               className={cn(
@@ -216,16 +324,16 @@ function SourceDossierTab({
             <span
               className={cn(
                 'rounded border px-2 py-0.5 font-mono text-[10px]',
-                rec.classification.applicability === 'conditional'
+                effectiveApplicability === 'conditional'
                   ? 'border-purple-500/40 bg-purple-950/60 text-purple-200'
-                  : rec.classification.applicability === 'age_subset'
+                  : effectiveApplicability === 'age_subset'
                     ? 'border-sky-500/40 bg-sky-950/60 text-sky-200'
                     : 'border-emerald-500/35 bg-emerald-950/50 text-emerald-200',
               )}
             >
-              {rec.classification.applicability === 'conditional'
+              {effectiveApplicability === 'conditional'
                 ? '[C] Conditional'
-                : rec.classification.applicability === 'age_subset'
+                : effectiveApplicability === 'age_subset'
                   ? '[A] Age-Subset'
                   : 'Universal'}
             </span>
@@ -238,15 +346,124 @@ function SourceDossierTab({
         )}
 
         {/* Conditional Trigger Callout */}
-        {rec?.classification.condition && (
+        {effectiveCondition && (
           <div className="mt-3 rounded-lg border border-purple-500/30 bg-purple-950/35 px-3 py-2 text-xs text-purple-100">
             <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-purple-300 block mb-0.5">
               Activation Condition
             </span>
-            {rec.classification.condition}
+            {effectiveCondition}
           </div>
         )}
       </div>
+
+      {/* Active Role Allocation Callout Card for REC-001..REC-190 */}
+      {rec && (
+        <div
+          className={cn(
+            'rounded-xl border p-3.5',
+            resolvedRec
+              ? 'border-sky-500/35 bg-sky-950/20'
+              : 'border-slate-700/80 bg-slate-900/70',
+          )}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-widest text-sky-300">
+              {resolvedRec ? (
+                <UserCheck className="h-3.5 w-3.5 text-sky-400" />
+              ) : (
+                <Info className="h-3.5 w-3.5 text-slate-400" />
+              )}
+              <span>Active Role Allocation</span>
+            </div>
+            <span
+              className={cn(
+                'rounded border px-2 py-0.5 font-mono text-[10px] font-semibold',
+                getPersonaBadgeStyle(persona),
+              )}
+            >
+              {activeRoleLabel}
+            </span>
+          </div>
+
+          {resolvedRec ? (
+            <div className="mt-3 space-y-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-lg border border-slate-800/90 bg-slate-950/80 px-2.5 py-2">
+                  <div className="font-mono text-[9.5px] uppercase tracking-wider text-slate-400">
+                    Effective Time
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-amber-200">
+                    {resolvedRec.time.mode === 'biological_sleep'
+                      ? `${resolvedRec.annual_hrs.toLocaleString()}h sleep`
+                      : `${resolvedRec.annual_hrs.toFixed(2)} hrs/yr`}
+                  </div>
+                  <div className="font-mono text-[10px] text-slate-400">
+                    {resolvedRec.occurrences_per_yr}× {resolvedRec.min_per_occurrence} min
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-800/90 bg-slate-950/80 px-2.5 py-2">
+                  <div className="font-mono text-[9.5px] uppercase tracking-wider text-slate-400">
+                    Effective Cost
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-emerald-300">
+                    ${resolvedRec.est_annual_usd.toLocaleString()}/yr
+                  </div>
+                  <div className="font-mono text-[10px] text-slate-400">
+                    Bearer: {formatCostBearer(resolvedRec.household_cost_bearer)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={cn(
+                    'rounded border px-2 py-0.5 font-mono text-[10px] font-semibold',
+                    getRoleFocusBadgeStyle(resolvedRec.role_focus),
+                  )}
+                >
+                  {formatRoleFocus(resolvedRec.role_focus)}
+                </span>
+                <span className="rounded border border-slate-700/80 bg-slate-950/80 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                  Cost Bearer: {formatCostBearer(resolvedRec.household_cost_bearer)}
+                </span>
+                {resolvedRec.work_mode_delta_applied && (
+                  <span className="rounded border border-amber-500/45 bg-amber-950/60 px-2 py-0.5 font-mono text-[10px] text-amber-200">
+                    Part-Time Delta Active
+                  </span>
+                )}
+              </div>
+
+              <p className="text-xs leading-relaxed text-slate-200">
+                {resolvedRec.persona_note}
+              </p>
+            </div>
+          ) : (
+            <div className="mt-2.5 space-y-2">
+              <div className="rounded-lg border border-amber-500/30 bg-amber-950/25 px-3 py-2 text-xs text-amber-100">
+                <strong className="font-mono text-[10.5px] uppercase tracking-wider text-amber-300 block mb-0.5">
+                  Inactive for {activeRoleLabel}
+                </strong>
+                This directive does not apply to the currently selected role (0.00 hrs/yr · $0/yr
+                in your active telemetry).
+              </div>
+              {eligiblePersonas.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-slate-300">
+                  <span className="text-slate-400">Active for:</span>
+                  {eligiblePersonas.map((label) => (
+                    <span
+                      key={label}
+                      className="rounded border border-slate-700 bg-slate-950/80 px-1.5 py-0.5 text-slate-200"
+                    >
+                      {label}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Verbatim Directive / Benchmark Summary */}
       <div className="rounded-xl border border-slate-700/70 bg-slate-900/60 p-4">
@@ -290,7 +507,7 @@ function SourceDossierTab({
           <div className="rounded-xl border border-red-500/35 bg-red-950/25 p-3.5">
             <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-widest text-red-300">
               <ShieldAlert className="h-3.5 w-3.5" />
-              <span>Non-Adherence Risk & Penalty</span>
+              <span>Non-Adherence Risk &amp; Penalty</span>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-red-100/95">
               {rec.implications.non_adherence_impact}
@@ -350,7 +567,7 @@ function SourceDossierTab({
             {rec.implications.required_inputs.length > 0 && (
               <div className="rounded-xl border border-slate-700/70 bg-slate-900/60 p-3.5">
                 <div className="font-mono text-[10px] font-semibold uppercase tracking-widest text-slate-400">
-                  Required Gear & Inputs
+                  Required Gear &amp; Inputs
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {rec.implications.required_inputs.map((inp) => (
@@ -540,11 +757,13 @@ function LiveSourceFrameTab({
 function LocalAuditArchiveTab({
   citation,
   rec,
+  persona,
   copiedKey,
   onCopy,
 }: {
   citation: CitationSource;
-  rec: RecommendationRecord | undefined;
+  rec: FamilyRecommendationRecord | undefined;
+  persona: PersonaId;
   copiedKey: string | null;
   onCopy: (key: string, text: string) => void;
 }) {
@@ -554,14 +773,29 @@ function LocalAuditArchiveTab({
   const [loadingDoc, setLoadingDoc] = useState(false);
   const [docError, setDocError] = useState<string | null>(null);
 
-  const defaultAnalysisDocPath = withBase('/docs/federal-recommendations-life-impact-analysis.md');
-  const jsonDbPath = withBase('/data/federal-recommendations-db.json');
+  const isFamilyRec = rec ? Number(rec.id.replace('REC-', '')) >= 131 : false;
+  const isFamilyContext =
+    persona === 'married-father' ||
+    persona === 'married-mother' ||
+    persona === 'single-female' ||
+    isFamilyRec;
+
+  const soloAnalysisDocPath = withBase('/docs/federal-recommendations-life-impact-analysis.md');
+  const familyAnalysisDocPath = withBase('/docs/federal-recommendations-family-impact-analysis.md');
+  const familyJsonDbPath = withBase('/data/federal-recommendations-family-db.json');
+  const soloJsonDbPath = withBase('/data/federal-recommendations-db.json');
+
+  const jsonDbPath = familyJsonDbPath;
 
   const targetMarkdownPath = rec
-    ? defaultAnalysisDocPath
+    ? isFamilyContext
+      ? familyAnalysisDocPath
+      : soloAnalysisDocPath
     : citation.localDocPath
       ? withBase(citation.localDocPath)
-      : defaultAnalysisDocPath;
+      : isFamilyContext
+        ? familyAnalysisDocPath
+        : soloAnalysisDocPath;
 
   const shouldFetchDoc = !rec || recViewMode === 'report';
 
@@ -610,6 +844,7 @@ function LocalAuditArchiveTab({
     };
   }, [shouldFetchDoc, targetMarkdownPath]);
 
+  // Full JSON record from ALL_FAMILY_RECOMMENDATIONS (includes triage_tier, persona_profiles & mother_work_mode_delta)
   const prettyJson = useMemo(() => (rec ? JSON.stringify(rec, null, 2) : ''), [rec]);
 
   const displayedMarkdown = useMemo(() => {
@@ -635,7 +870,7 @@ function LocalAuditArchiveTab({
                     : 'text-slate-400 hover:text-slate-200 border border-transparent',
                 )}
               >
-                Raw JSON Record
+                Full Family JSON
               </button>
               <button
                 type="button"
@@ -705,11 +940,7 @@ function LocalAuditArchiveTab({
           </button>
 
           <a
-            href={
-              rec && recViewMode === 'json'
-                ? jsonDbPath
-                : targetMarkdownPath
-            }
+            href={rec && recViewMode === 'json' ? jsonDbPath : targetMarkdownPath}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950/80 px-2 py-1 font-mono text-[10px] text-amber-200 hover:border-amber-400/60 hover:text-white transition-colors"
@@ -720,17 +951,51 @@ function LocalAuditArchiveTab({
         </div>
       </div>
 
-      {/* Provenance Path Indicator */}
-      <div className="flex items-center gap-2 px-1 font-mono text-[10px] text-slate-400">
-        <FileCode2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-        <span className="truncate">
-          Local Offline Archive:{' '}
-          <strong className="text-slate-200">
-            {rec && recViewMode === 'json'
-              ? jsonDbPath
-              : targetMarkdownPath}
-          </strong>
-        </span>
+      {/* Provenance Path Indicator + Secondary Family/Solo Archive Links */}
+      <div className="space-y-1.5 px-1 font-mono text-[10px] text-slate-400">
+        <div className="flex items-center gap-2">
+          <FileCode2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+          <span className="truncate">
+            Local Offline Archive:{' '}
+            <strong className="text-slate-200">
+              {rec && recViewMode === 'json' ? jsonDbPath : targetMarkdownPath}
+            </strong>
+          </span>
+        </div>
+        {rec && (
+          <div className="flex flex-wrap items-center gap-2 pl-5">
+            <a
+              href={familyJsonDbPath}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sky-300 hover:text-sky-200 underline"
+            >
+              190-Rec Family JSON
+            </a>
+            <span className="text-slate-600">·</span>
+            <a
+              href={familyAnalysisDocPath}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-emerald-300 hover:text-emerald-200 underline"
+            >
+              Family Impact Analysis MD
+            </a>
+            {!isFamilyRec && (
+              <>
+                <span className="text-slate-600">·</span>
+                <a
+                  href={soloJsonDbPath}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-amber-300 hover:text-amber-200 underline"
+                >
+                  130-Rec Solo Baseline JSON
+                </a>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Payload Viewer */}
@@ -769,11 +1034,25 @@ function LocalAuditArchiveTab({
  * left story column and 3D first-person viewport remain visible and scrollable.
  */
 export function SourceViewerDrawer() {
-  const activeCitation = useAppSelector((s) => s.activeCitation);
-  const isOpen = useAppSelector((s) => s.citationDrawerOpen);
-  const popupOpen = useAppSelector((s) => Boolean(s.hyperlinkPopup));
+  const {
+    activeCitation,
+    citationDrawerOpen: isOpen,
+    hyperlinkPopup,
+    persona,
+    motherWorkMode,
+  } = useAppStore();
+  const popupOpen = Boolean(hyperlinkPopup);
 
-  const [activeTab, setActiveTab] = useState<DrawerTab>('dossier');
+  const tabSessionKey = isOpen && activeCitation ? activeCitation.id : '';
+  const [tabSelection, setTabSelection] = useState<{ key: string; tab: DrawerTab }>({
+    key: tabSessionKey,
+    tab: 'dossier',
+  });
+  const activeTab: DrawerTab =
+    tabSelection.key === tabSessionKey ? tabSelection.tab : 'dossier';
+  const setActiveTab = (tab: DrawerTab) => {
+    setTabSelection({ key: tabSessionKey, tab });
+  };
   const [expanded, setExpanded] = useState(false);
   const { copiedKey, copy } = useCopyState();
 
@@ -782,13 +1061,25 @@ export function SourceViewerDrawer() {
     [activeCitation?.recId],
   );
 
+  const resolvedRec = useMemo(() => {
+    if (!rec) return undefined;
+    return getRecommendationsForPersona(persona, motherWorkMode).find((r) => r.id === rec.id);
+  }, [rec, persona, motherWorkMode]);
+
+  const liveCitation = useMemo(() => {
+    if (!activeCitation) return null;
+    return getCitationById(activeCitation.id, persona, motherWorkMode) ?? activeCitation;
+  }, [activeCitation, persona, motherWorkMode]);
+
   useEffect(() => {
-    setActiveTab('dossier');
-  }, [activeCitation?.id]);
+    if (!isOpen) {
+      setTabSelection({ key: '', tab: 'dossier' });
+    }
+  }, [isOpen]);
 
   return (
     <AnimatePresence>
-      {isOpen && activeCitation && (
+      {isOpen && liveCitation && (
         <motion.aside
           key="source-viewer-drawer"
           aria-label="In-App Source Viewer Window"
@@ -810,11 +1101,11 @@ export function SourceViewerDrawer() {
               <div className="min-w-0">
                 <div className="font-mono text-[10px] font-semibold uppercase tracking-widest text-amber-300/90">
                   In-App Source Viewer ·{' '}
-                  {activeCitation.recId ??
-                    (activeCitation.kind === 'report' ? 'Audit Report' : 'Benchmark')}
+                  {liveCitation.recId ??
+                    (liveCitation.kind === 'report' ? 'Audit Report' : 'Benchmark')}
                 </div>
                 <div className="truncate text-xs text-slate-300">
-                  {activeCitation.label}
+                  {liveCitation.label}
                 </div>
               </div>
             </div>
@@ -823,7 +1114,7 @@ export function SourceViewerDrawer() {
               {!popupOpen && (
                 <button
                   type="button"
-                  onClick={() => openCitation(activeCitation)}
+                  onClick={() => openCitation(liveCitation)}
                   title="Show Direct Hyperlink Popup"
                   className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 font-mono text-[10px] text-amber-200 hover:border-amber-400/60 hover:text-white transition-colors cursor-pointer"
                 >
@@ -848,7 +1139,10 @@ export function SourceViewerDrawer() {
 
               <button
                 type="button"
-                onClick={closeCitationDrawer}
+                onClick={() => {
+                  setTabSelection({ key: '', tab: 'dossier' });
+                  closeCitationDrawer();
+                }}
                 title="Close Source Viewer (Esc)"
                 aria-label="Close source viewer window"
                 className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
@@ -900,15 +1194,18 @@ export function SourceViewerDrawer() {
           >
             {activeTab === 'dossier' && (
               <SourceDossierTab
-                citation={activeCitation}
+                citation={liveCitation}
                 rec={rec}
+                resolvedRec={resolvedRec}
+                persona={persona}
+                motherWorkMode={motherWorkMode}
                 copiedKey={copiedKey}
                 onCopy={copy}
               />
             )}
             {activeTab === 'frame' && (
               <LiveSourceFrameTab
-                citation={activeCitation}
+                citation={liveCitation}
                 copiedKey={copiedKey}
                 onCopy={copy}
                 onSwitchToArchive={() => setActiveTab('archive')}
@@ -916,8 +1213,9 @@ export function SourceViewerDrawer() {
             )}
             {activeTab === 'archive' && (
               <LocalAuditArchiveTab
-                citation={activeCitation}
+                citation={liveCitation}
                 rec={rec}
+                persona={persona}
                 copiedKey={copiedKey}
                 onCopy={copy}
               />

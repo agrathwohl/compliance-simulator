@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
   EYE_HEIGHT,
@@ -10,26 +10,94 @@ import {
 } from './cameraSpline';
 import { createHeldToolsRig } from './heldTools';
 import { buildFirstPersonHouse, type HotspotDef } from './houseGeometry';
-import { CHAPTER_MAP } from '@/data/database';
+import { getChapterMapForPersona } from '@/data/database';
 import {
   getAppState,
   openCitationById,
   setActiveTool,
   setFreeLookMode,
   toggleFreeLookMode,
-  useAppSelector,
+  useAppStore,
 } from '@/lib/appStore';
 import { cn } from '@/lib/cn';
-import type { ToolSlotId } from '@/types';
+import type { PersonaId, ToolSlotId } from '@/types';
 
-const FALLBACK_HOTSPOTS: Array<{ recId: string; label: string; room: string }> = [
+const FALLBACK_HOTSPOTS: Array<{
+  recId: string;
+  label: string;
+  room: string;
+  personas?: PersonaId[];
+}> = [
   { recId: 'REC-021', label: 'ALARM 06:00 · 7H SLEEP', room: 'Bedroom' },
+  {
+    recId: 'REC-131',
+    label: 'MAMMOGRAM 40+ · REC-131',
+    room: 'Bedroom',
+    personas: ['married-mother', 'single-female'],
+  },
   { recId: 'REC-031', label: 'FRIDGE 40°F · 4-DAY RULE', room: 'Kitchen' },
+  {
+    recId: 'REC-146',
+    label: 'SCHOOL LUNCH · REC-146',
+    room: 'Kitchen',
+    personas: ['married-father', 'married-mother'],
+  },
+  {
+    recId: 'REC-073',
+    label: '4x WATER KIT · REC-073',
+    room: 'Kitchen',
+    personas: ['married-father', 'married-mother'],
+  },
   { recId: 'REC-041', label: 'RADON 4.2 pCi/L · MITIGATE', room: 'Utility Bay' },
-  { recId: 'REC-088', label: 'FORM 1040 · PUB 523 BASIS', room: 'Home Office' },
-  { recId: 'REC-006', label: 'COLONOSCOPY · ADULT DRIVER', room: 'Entry Hallway' },
+  {
+    recId: 'REC-160',
+    label: 'CHILD LOCKS · REC-160',
+    room: 'Utility Bay',
+    personas: ['married-father', 'married-mother'],
+  },
+  {
+    recId: 'REC-088',
+    label: 'FORM 1040 · PUB 523 BASIS',
+    room: 'Home Office',
+    personas: ['single-male', 'single-female'],
+  },
+  {
+    recId: 'REC-177',
+    label: 'MFJ 1040 / CTC · REC-177',
+    room: 'Home Office',
+    personas: ['married-father', 'married-mother'],
+  },
+  {
+    recId: 'REC-182',
+    label: 'TERM LIFE / 529 · REC-182',
+    room: 'Home Office',
+    personas: ['married-father', 'married-mother'],
+  },
+  {
+    recId: 'REC-006',
+    label: 'COLONOSCOPY · ADULT DRIVER',
+    room: 'Entry Hallway',
+    personas: ['single-male', 'single-female'],
+  },
+  {
+    recId: 'REC-157',
+    label: 'BOOSTER SEAT · REC-157',
+    room: 'Entry Hallway',
+    personas: ['married-father', 'married-mother'],
+  },
+  {
+    recId: 'REC-138',
+    label: 'WELL-CHILD VAX · REC-138',
+    room: 'Entry Hallway',
+    personas: ['married-father', 'married-mother'],
+  },
   { recId: 'REC-111', label: '811 UTILITY DIG FLAGS', room: 'Front Yard' },
-  { recId: 'REC-123', label: 'USPS MAILBOX · INFORMED', room: 'Curbside' },
+  {
+    recId: 'REC-161',
+    label: 'YOUTH HELMETS · REC-161',
+    room: 'Front Yard',
+    personas: ['married-father', 'married-mother'],
+  },
 ];
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -43,10 +111,27 @@ function isTypingTarget(target: EventTarget | null): boolean {
   );
 }
 
+function isHotspotActiveForPersona(
+  personas: PersonaId[] | undefined,
+  persona: PersonaId,
+): boolean {
+  return !personas || personas.includes(persona);
+}
+
+function isObjectTreeVisible(obj: THREE.Object3D | null): boolean {
+  let curr: THREE.Object3D | null = obj;
+  while (curr) {
+    if (!curr.visible) return false;
+    curr = curr.parent;
+  }
+  return true;
+}
+
 /**
  * Full-viewport fixed Three.js First-Person House & Viewmodel Renderer.
  * Projects diegetic 3D hotspot markers cleanly into DOM space (full interactive
- * reticle tags in Free-Look mode; restrained right-side ambient callouts in Story mode).
+ * reticle tags in Free-Look mode; restrained right-side ambient callouts in Story mode;
+ * suppressed cleanly while the Launch Menu is open as the camera breathes cinematically).
  */
 export function FirstPersonHouseCanvas(): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -56,18 +141,41 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
   const [hotspotsList, setHotspotsList] = useState<HotspotDef[]>([]);
   const [hoveredHotspotId, setHoveredHotspotId] = useState<string | null>(null);
 
-  const freeLookMode = useAppSelector((s) => s.freeLookMode);
-  const activeChapter = useAppSelector((s) => s.activeChapter);
-  const citationDrawerOpen = useAppSelector((s) => s.citationDrawerOpen);
+  const {
+    persona,
+    motherWorkMode,
+    launchMenuOpen,
+    freeLookMode,
+    activeChapter,
+    citationDrawerOpen,
+  } = useAppStore();
 
   // Store hovered DOM hotspot info in ref so RAF loop can publish cleanly to TacticalHud
   const domHoveredRef = useRef<{ recId: string; label: string } | null>(null);
 
+  // Filter interactive DOM hotspots cleanly to the currently active persona
+  const activeHotspots = useMemo(
+    () => hotspotsList.filter((hs) => isHotspotActiveForPersona(hs.personas, persona)),
+    [hotspotsList, persona],
+  );
+
+  // Clear hover state whenever persona switches or Launch Menu opens
+  useEffect(() => {
+    if (launchMenuOpen) {
+      domHoveredRef.current = null;
+      setHoveredHotspotId(null);
+    }
+  }, [launchMenuOpen, persona]);
+
   // Global keyboard shortcuts: 1-6 swap compliance tools, F toggles Free-Look, Esc exits Free-Look
+  // Suppressed completely while launchMenuOpen === true
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const current = getAppState();
+      if (current.launchMenuOpen) return;
 
       if (e.key >= '1' && e.key <= '6') {
         const slot = Number(e.key) as ToolSlotId;
@@ -82,7 +190,6 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
       }
 
       if (e.key === 'Escape') {
-        const current = getAppState();
         // If a citation drawer or popup is open, let CitationSystemRoot dismiss it first
         if (!current.citationDrawerOpen && !current.hyperlinkPopup && current.freeLookMode) {
           setFreeLookMode(false);
@@ -94,7 +201,7 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Main Three.js engine lifecycle
+  // Main Three.js engine lifecycle (single WebGLRenderer across all persona switches!)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -137,27 +244,33 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
       110,
     );
 
+    const initialState = getAppState();
     const house = buildFirstPersonHouse();
+    house.setPersona(initialState.persona);
     scene.add(house.root);
     setHotspotsList(house.hotspots);
 
+    let activeScenePersona: PersonaId = initialState.persona;
+
     const cameraRig = createHouseCameraRig();
-    const initialState = getAppState();
-    const heldTools = createHeldToolsRig(initialState.activeTool);
+    const heldTools = createHeldToolsRig(initialState.activeTool, initialState.persona);
     heldTools.resize(window.innerWidth / Math.max(1, window.innerHeight));
 
-    // Initial spline pose
+    // Initial spline pose (starts sunlit when Launch Menu is open)
     const targetPos = new THREE.Vector3();
     const targetLook = new THREE.Vector3();
-    cameraRig.sampleSpline(initialState.scrollProgress, targetPos, targetLook);
+    const startProgress = initialState.launchMenuOpen ? 0.19 : initialState.scrollProgress;
+    cameraRig.sampleSpline(startProgress, targetPos, targetLook);
 
     const currentPos = targetPos.clone();
     const currentLook = targetLook.clone();
     camera.position.copy(currentPos);
     camera.lookAt(currentLook);
 
-    // Free-look state (initialized seamlessly when freeLookMode transitions false -> true)
+    // Free-look & Launch-Menu cinematic drift state
     let prevFreeLook = initialState.freeLookMode;
+    let prevLaunchMenu = initialState.launchMenuOpen;
+    let menuDriftTime = 0;
     let freeYaw = 0;
     let freePitch = 0;
     let targetFreeYaw = 0;
@@ -203,7 +316,7 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
     // Handle Chapter Jump warps while in Free-Look mode
     const unsubJump = subscribeCameraRoomJump((chapterId) => {
       const st = getAppState();
-      if (!st.freeLookMode) return;
+      if (!st.freeLookMode || st.launchMenuOpen) return;
       const p = new THREE.Vector3();
       const l = new THREE.Vector3();
       cameraRig.getChapterPose(chapterId, p, l);
@@ -221,10 +334,18 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
 
-    function findHotspotAncestor(obj: THREE.Object3D | null): { recId: string; label: string } | null {
+    function findHotspotAncestor(
+      obj: THREE.Object3D | null,
+      personaNow: PersonaId,
+    ): { recId: string; label: string } | null {
+      if (!isObjectTreeVisible(obj)) return null;
       let curr: THREE.Object3D | null = obj;
       while (curr) {
         if (typeof curr.userData?.hotspotRecId === 'string') {
+          const allowed = curr.userData.hotspotPersonas as PersonaId[] | undefined;
+          if (!isHotspotActiveForPersona(allowed, personaNow)) {
+            return null;
+          }
           return {
             recId: curr.userData.hotspotRecId,
             label: String(curr.userData.hotspotLabel ?? curr.userData.hotspotRecId),
@@ -235,16 +356,23 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
       return null;
     }
 
-    function raycastHotspotAtClient(clientX: number, clientY: number): { recId: string; label: string } | null {
+    function raycastHotspotAtClient(
+      clientX: number,
+      clientY: number,
+      personaNow: PersonaId,
+    ): { recId: string; label: string } | null {
       const rect = canvas!.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return null;
       pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointerNdc, camera);
+      const wallHits =
+        house.occluders.length > 0 ? raycaster.intersectObjects(house.occluders, false) : [];
+      const maxRayDist = wallHits.length > 0 ? Math.min(14, wallHits[0].distance - 0.02) : 14;
       const hits = raycaster.intersectObjects(house.raycastTargets, true);
       for (const hit of hits) {
-        if (hit.distance > 14) continue;
-        const found = findHotspotAncestor(hit.object);
+        if (hit.distance > maxRayDist) break;
+        const found = findHotspotAncestor(hit.object, personaNow);
         if (found) return found;
       }
       return null;
@@ -263,6 +391,8 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
 
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
+      const st = getAppState();
+      if (st.launchMenuOpen) return;
       const code = e.code;
       if (
         code === 'KeyW' ||
@@ -277,7 +407,7 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
         code === 'ShiftRight'
       ) {
         pressedKeys.add(code);
-        if (getAppState().freeLookMode && code.startsWith('Arrow')) {
+        if (st.freeLookMode && code.startsWith('Arrow')) {
           e.preventDefault();
         }
       }
@@ -298,7 +428,8 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
       normMouseX = (e.clientX / w) * 2 - 1;
       normMouseY = (e.clientY / h) * 2 - 1;
 
-      if (isDragging && getAppState().freeLookMode) {
+      const st = getAppState();
+      if (isDragging && st.freeLookMode && !st.launchMenuOpen) {
         const dx = e.clientX - lastPointerX;
         const dy = e.clientY - lastPointerY;
         lastPointerX = e.clientX;
@@ -316,7 +447,8 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
     };
 
     const onCanvasPointerDown = (e: PointerEvent) => {
-      if (!getAppState().freeLookMode) return;
+      const st = getAppState();
+      if (!st.freeLookMode || st.launchMenuOpen) return;
       if (e.button !== 0) return;
       isDragging = true;
       dragStartX = e.clientX;
@@ -339,8 +471,9 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
       } catch {
         // Ignore
       }
-      if (getAppState().freeLookMode && dragMovedDist < 7) {
-        const hit = raycastHotspotAtClient(dragStartX, dragStartY);
+      const st = getAppState();
+      if (st.freeLookMode && !st.launchMenuOpen && dragMovedDist < 7) {
+        const hit = raycastHotspotAtClient(dragStartX, dragStartY, st.persona);
         if (hit) {
           openCitationById(hit.recId, { x: e.clientX, y: e.clientY });
         }
@@ -386,17 +519,41 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
       const elapsed = clock.elapsedTime;
       const app = getAppState();
 
-      // Detect Free-Look entry transition cleanly
-      if (app.freeLookMode && !prevFreeLook) {
-        syncFreeLookFromCamera();
-      } else if (!app.freeLookMode && prevFreeLook) {
+      // Dynamically toggle familyGroup / soloGroup / femaleGroup without recreating WebGLRenderer
+      if (app.persona !== activeScenePersona) {
+        activeScenePersona = app.persona;
+        house.setPersona(app.persona);
+        occludedMap.clear();
+        rayHoveredHotspot = null;
+        domHoveredRef.current = null;
+      }
+
+      // Detect Launch Menu open/close transitions cleanly
+      if (app.launchMenuOpen && !prevLaunchMenu) {
         isDragging = false;
         pressedKeys.clear();
-        currentPos.copy(camera.position);
-        camera.getWorldDirection(scratchDir);
-        currentLook.copy(camera.position).addScaledVector(scratchDir, 3.0);
+        rayHoveredHotspot = null;
+      } else if (!app.launchMenuOpen && prevLaunchMenu) {
+        prevScrollProgress = app.scrollProgress;
+        if (app.freeLookMode) {
+          syncFreeLookFromCamera();
+        }
       }
-      prevFreeLook = app.freeLookMode;
+      prevLaunchMenu = app.launchMenuOpen;
+
+      // Detect Free-Look entry transition cleanly (when menu is closed)
+      if (!app.launchMenuOpen) {
+        if (app.freeLookMode && !prevFreeLook) {
+          syncFreeLookFromCamera();
+        } else if (!app.freeLookMode && prevFreeLook) {
+          isDragging = false;
+          pressedKeys.clear();
+          currentPos.copy(camera.position);
+          camera.getWorldDirection(scratchDir);
+          currentLook.copy(camera.position).addScaledVector(scratchDir, 3.0);
+        }
+        prevFreeLook = app.freeLookMode;
+      }
 
       // Smooth mouse parallax
       const mouseDamp = 1 - Math.exp(-dt * 7);
@@ -404,8 +561,41 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
       smoothMouseY = THREE.MathUtils.lerp(smoothMouseY, normMouseY, mouseDamp);
 
       let moveIntensity = 0;
+      let effectiveProgress = app.scrollProgress;
 
-      if (app.freeLookMode) {
+      if (app.launchMenuOpen) {
+        // Cinematic slow-breathing camera drift across the sunlit house behind the Launch Menu
+        if (!reducedMotion) {
+          menuDriftTime += dt;
+        }
+        // Smooth oscillation across sunlit Bedroom -> Kitchen -> Hallway -> Porch (0.16..0.76)
+        const wave = 0.5 - 0.5 * Math.cos(menuDriftTime * 0.085);
+        effectiveProgress = reducedMotion ? 0.21 : 0.16 + wave * 0.6;
+
+        cameraRig.sampleSpline(effectiveProgress, targetPos, targetLook);
+        const driftDamp = reducedMotion ? 1 : 1 - Math.exp(-dt * 1.9);
+        currentPos.lerp(targetPos, driftDamp);
+        currentLook.lerp(targetLook, driftDamp);
+
+        const breatheY = reducedMotion ? 0 : Math.sin(menuDriftTime * 0.65) * 0.035;
+        camera.position.set(currentPos.x, currentPos.y + breatheY, currentPos.z);
+
+        scratchDir.copy(currentLook).sub(camera.position);
+        const dist = Math.max(0.5, scratchDir.length());
+        scratchDir.normalize();
+        scratchRight.crossVectors(scratchDir, scratchUp).normalize();
+
+        const panWave = reducedMotion ? 0 : Math.sin(menuDriftTime * 0.28) * 0.14;
+        const tiltWave = reducedMotion ? 0 : Math.cos(menuDriftTime * 0.21) * 0.035;
+        scratchLookFinal
+          .copy(currentLook)
+          .addScaledVector(scratchRight, dist * (panWave + smoothMouseX * 0.04))
+          .addScaledVector(scratchUp, dist * tiltWave);
+
+        camera.lookAt(scratchLookFinal);
+        moveIntensity = reducedMotion ? 0 : 0.16;
+        rayHoveredHotspot = null;
+      } else if (app.freeLookMode) {
         // Free-Look WASD + Mouse-drag Counter-Strike exploration
         const rotDamp = 1 - Math.exp(-dt * 16);
         freeYaw = THREE.MathUtils.lerp(freeYaw, targetFreeYaw, rotDamp);
@@ -450,19 +640,22 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
         scratchLookFinal.copy(camera.position).add(scratchDir);
         camera.lookAt(scratchLookFinal);
 
-        // Periodic center-reticle raycast in Free-Look (~12Hz)
+        // Periodic center-reticle raycast in Free-Look (~12Hz), strictly wall-occluded
         rayHoverTimer += dt;
         if (rayHoverTimer >= 0.085) {
           rayHoverTimer = 0;
           pointerNdc.set(0, 0);
           raycaster.setFromCamera(pointerNdc, camera);
+          const wallHits =
+            house.occluders.length > 0 ? raycaster.intersectObjects(house.occluders, false) : [];
+          const maxRayDist =
+            wallHits.length > 0 ? Math.min(8.5, wallHits[0].distance - 0.02) : 8.5;
           const hits = raycaster.intersectObjects(house.raycastTargets, true);
           let found: { recId: string; label: string } | null = null;
           for (const hit of hits) {
-            if (hit.distance <= 8.5) {
-              found = findHotspotAncestor(hit.object);
-              if (found) break;
-            }
+            if (hit.distance > maxRayDist) break;
+            found = findHotspotAncestor(hit.object, app.persona);
+            if (found) break;
           }
           rayHoveredHotspot = found;
         }
@@ -496,30 +689,38 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
         rayHoveredHotspot = null;
       }
 
-      // Dynamic fog & backdrop mood tint across chapters
-      if (app.scrollProgress < 0.52) {
-        scratchBg.lerpColors(bgDawn, bgOffice, THREE.MathUtils.clamp(app.scrollProgress / 0.52, 0, 1));
+      // Dynamic fog & backdrop mood tint across chapters (or Launch Menu sunlit drift)
+      if (effectiveProgress < 0.52) {
+        scratchBg.lerpColors(bgDawn, bgOffice, THREE.MathUtils.clamp(effectiveProgress / 0.52, 0, 1));
       } else {
-        scratchBg.lerpColors(bgOffice, bgDusk, THREE.MathUtils.clamp((app.scrollProgress - 0.52) / 0.48, 0, 1));
+        scratchBg.lerpColors(bgOffice, bgDusk, THREE.MathUtils.clamp((effectiveProgress - 0.52) / 0.48, 0, 1));
       }
       scene.background = scratchBg;
       if (scene.fog instanceof THREE.FogExp2) {
         scene.fog.color.copy(scratchBg);
-        // Lighter fog outdoors so the dusk yard & streetscape read cleanly
-        scene.fog.density = app.scrollProgress > 0.7 ? 0.015 : 0.022;
+        scene.fog.density = effectiveProgress > 0.7 ? 0.015 : 0.022;
       }
 
-      // Update live house props & held compliance tool viewmodel
-      house.update(elapsed, dt, app.scrollProgress, reducedMotion);
+      // Update live house props & persona-reactive held compliance tool viewmodel
+      house.update(elapsed, dt, effectiveProgress, reducedMotion);
       heldTools.update({
         elapsed,
         dt,
         activeTool: app.activeTool,
-        lookOffsetX: app.freeLookMode ? (targetFreeYaw - freeYaw) * 2.2 : smoothMouseX,
-        lookOffsetY: app.freeLookMode ? (targetFreePitch - freePitch) * 2.2 : smoothMouseY,
+        persona: app.persona,
+        lookOffsetX: app.launchMenuOpen
+          ? Math.sin(menuDriftTime * 0.4) * 0.25
+          : app.freeLookMode
+            ? (targetFreeYaw - freeYaw) * 2.2
+            : smoothMouseX,
+        lookOffsetY: app.launchMenuOpen
+          ? Math.cos(menuDriftTime * 0.32) * 0.15
+          : app.freeLookMode
+            ? (targetFreePitch - freePitch) * 2.2
+            : smoothMouseY,
         moveIntensity,
         reducedMotion,
-        shiftLeftForDrawer: app.citationDrawerOpen && window.innerWidth >= 1024,
+        shiftLeftForDrawer: !app.launchMenuOpen && app.citationDrawerOpen && window.innerWidth >= 1024,
       });
 
       // Render Pass 1: 3D Architectural House & Yard
@@ -535,7 +736,8 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
       const vh = window.innerHeight;
       camera.getWorldDirection(scratchForward);
 
-      const isAct7Story = !app.freeLookMode && app.activeChapter === 'act-7-survival';
+      const suppressHotspots =
+        app.launchMenuOpen || (!app.freeLookMode && app.activeChapter === 'act-7-survival');
       const rightViewportLimit = app.citationDrawerOpen && vw >= 1024 ? vw - 460 : vw;
       const storyRailRightEdge = vw >= 1024 ? Math.min(vw * 0.54, 780) : vw * 0.12;
       const bottomSafeLimit = app.freeLookMode ? vh - 128 : vh - 196;
@@ -550,6 +752,10 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
         btn: HTMLButtonElement;
         sx: number;
         sy: number;
+        halfW: number;
+        halfH: number;
+        safeLeft: number;
+        safeRight: number;
         dist: number;
         maxDist: number;
       }> = [];
@@ -559,7 +765,7 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
         const btn = hotspotButtonRefs.current[hs.id];
         if (!btn) continue;
 
-        if (isAct7Story) {
+        if (suppressHotspots || !isHotspotActiveForPersona(hs.personas, app.persona)) {
           btn.style.opacity = '0';
           btn.style.pointerEvents = 'none';
           continue;
@@ -594,7 +800,10 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
         const sy = (-scratchProj.y * 0.5 + 0.5) * vh;
 
         // Ensure centered pill never clips off viewport edge, citation drawer, or story rail
-        const halfW = Math.max(122, (btn.offsetWidth || 220) * 0.5);
+        const pillW = Math.max(180, btn.offsetWidth || 220);
+        const pillH = Math.max(30, btn.offsetHeight || (app.freeLookMode ? 40 : 30));
+        const halfW = pillW * 0.5;
+        const halfH = pillH * 0.5;
         const safeRight = rightViewportLimit - halfW - 18;
         const safeLeft = app.freeLookMode
           ? halfW + 18
@@ -633,12 +842,32 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
           continue;
         }
 
-        candidates.push({ btn, sx, sy, dist, maxDist });
+        candidates.push({ btn, sx, sy, halfW, halfH, safeLeft, safeRight, dist, maxDist });
       }
 
       if (candidates.length > 1) {
         candidates.sort((a, b) => a.dist - b.dist);
       }
+
+      // 2D screen-space de-overlap pass on sorted candidates so zero visible pills collide
+      const minPillY = app.freeLookMode ? 132 : 112;
+      const placedBoxes: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+      const padX = 6;
+      const padY = 8;
+
+      const collidesWithPlaced = (cx: number, cy: number, hw: number, hh: number): boolean => {
+        const l = cx - hw - padX;
+        const r = cx + hw + padX;
+        const t = cy - hh - padY * 0.5;
+        const b = cy + hh + padY * 0.5;
+        for (let j = 0; j < placedBoxes.length; j++) {
+          const p = placedBoxes[j];
+          if (l < p.right && r > p.left && t < p.bottom && b > p.top) {
+            return true;
+          }
+        }
+        return false;
+      };
 
       const maxVisible = app.freeLookMode ? 12 : 3;
       for (let i = 0; i < candidates.length; i++) {
@@ -648,9 +877,67 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
           c.btn.style.pointerEvents = 'none';
           continue;
         }
+
+        const clampedMinY = minPillY + c.halfH;
+        const clampedMaxY = bottomSafeLimit - c.halfH;
+        const baseY = THREE.MathUtils.clamp(c.sy, clampedMinY, clampedMaxY);
+        const stepY = c.halfH * 2 + padY;
+
+        let finalX = c.sx;
+        let finalY = baseY;
+        let resolved = !collidesWithPlaced(finalX, finalY, c.halfW, c.halfH);
+
+        // Nudge vertically outward (up / down alternating) to resolve overlap cleanly
+        if (!resolved) {
+          for (let step = 1; step <= 8 && !resolved; step++) {
+            const tryUp = baseY - step * stepY;
+            if (tryUp >= clampedMinY && !collidesWithPlaced(finalX, tryUp, c.halfW, c.halfH)) {
+              finalY = tryUp;
+              resolved = true;
+              break;
+            }
+            const tryDown = baseY + step * stepY;
+            if (tryDown <= clampedMaxY && !collidesWithPlaced(finalX, tryDown, c.halfW, c.halfH)) {
+              finalY = tryDown;
+              resolved = true;
+              break;
+            }
+          }
+        }
+
+        // Secondary horizontal fallback if vertical column is completely packed
+        if (!resolved) {
+          const shiftX = c.halfW * 2 + padX * 2;
+          for (const candidateX of [c.sx + shiftX, c.sx - shiftX]) {
+            if (
+              candidateX >= c.safeLeft &&
+              candidateX <= c.safeRight &&
+              !collidesWithPlaced(candidateX, baseY, c.halfW, c.halfH)
+            ) {
+              finalX = candidateX;
+              finalY = baseY;
+              resolved = true;
+              break;
+            }
+          }
+        }
+
+        if (!resolved) {
+          c.btn.style.opacity = '0';
+          c.btn.style.pointerEvents = 'none';
+          continue;
+        }
+
+        placedBoxes.push({
+          left: finalX - c.halfW,
+          right: finalX + c.halfW,
+          top: finalY - c.halfH,
+          bottom: finalY + c.halfH,
+        });
+
         const distFade = THREE.MathUtils.clamp(1 - (c.dist - 3.2) / (c.maxDist - 2.6), 0.34, 1);
         const finalOpacity = app.freeLookMode ? distFade : distFade * 0.86;
-        c.btn.style.transform = `translate3d(${c.sx.toFixed(1)}px, ${c.sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+        c.btn.style.transform = `translate3d(${finalX.toFixed(1)}px, ${finalY.toFixed(1)}px, 0) translate(-50%, -50%)`;
         c.btn.style.opacity = finalOpacity.toFixed(3);
         c.btn.style.pointerEvents = 'auto';
       }
@@ -664,7 +951,7 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
         publishCameraTelemetry({
           yawDeg,
           pitchDeg,
-          hoveredHotspot: domHoveredRef.current ?? rayHoveredHotspot,
+          hoveredHotspot: app.launchMenuOpen ? null : (domHoveredRef.current ?? rayHoveredHotspot),
           speed: moveIntensity,
         });
       }
@@ -691,7 +978,10 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
   }, []);
 
   if (webglUnavailable) {
-    const chapterMeta = CHAPTER_MAP[activeChapter];
+    const chapterMeta = getChapterMapForPersona(persona, motherWorkMode)[activeChapter];
+    const personaFallbacks = FALLBACK_HOTSPOTS.filter((hs) =>
+      isHotspotActiveForPersona(hs.personas, persona),
+    );
     return (
       <div
         className="fixed inset-0 z-0 overflow-hidden bg-gradient-to-b from-[#060914] via-[#0e1628] to-[#1a131f]"
@@ -715,32 +1005,34 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
             <line x1="870" y1="140" x2="870" y2="610" />
           </g>
         </svg>
-        <div
-          className={cn(
-            'pointer-events-auto fixed bottom-28 right-6 flex max-w-sm flex-col gap-2 rounded-xl border border-slate-700/60 bg-slate-950/80 p-4 backdrop-blur-md transition-all',
-            citationDrawerOpen && 'lg:right-[464px]',
-          )}
-        >
-          <div className="font-hud text-[11px] uppercase tracking-widest text-amber-400">
-            Schematic Fallback · {chapterMeta.roomLabel}
+        {!launchMenuOpen && (
+          <div
+            className={cn(
+              'pointer-events-auto fixed bottom-28 right-6 flex max-w-sm flex-col gap-2 rounded-xl border border-slate-700/60 bg-slate-950/80 p-4 backdrop-blur-md transition-all',
+              citationDrawerOpen && 'lg:right-[464px]',
+            )}
+          >
+            <div className="font-hud text-[11px] uppercase tracking-widest text-amber-400">
+              Schematic Fallback · {chapterMeta.roomLabel}
+            </div>
+            <p className="text-xs text-slate-300">
+              WebGL hardware acceleration is unavailable in this browser. Inspect interactive room
+              directives directly below:
+            </p>
+            <div className="mt-1 flex flex-wrap gap-1.5">
+              {personaFallbacks.map((hs) => (
+                <button
+                  key={hs.recId}
+                  type="button"
+                  onClick={(e) => openCitationById(hs.recId, { x: e.clientX, y: e.clientY })}
+                  className="font-hud rounded border border-amber-500/30 bg-slate-900/80 px-2 py-1 text-[10px] text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/15"
+                >
+                  {hs.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <p className="text-xs text-slate-300">
-            WebGL hardware acceleration is unavailable in this browser. Inspect interactive room
-            directives directly below:
-          </p>
-          <div className="mt-1 flex flex-wrap gap-1.5">
-            {FALLBACK_HOTSPOTS.map((hs) => (
-              <button
-                key={hs.recId}
-                type="button"
-                onClick={(e) => openCitationById(hs.recId, { x: e.clientX, y: e.clientY })}
-                className="font-hud rounded border border-amber-500/30 bg-slate-900/80 px-2 py-1 text-[10px] text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/15"
-              >
-                {hs.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
       </div>
     );
   }
@@ -752,7 +1044,9 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
           ref={canvasRef}
           className={cn(
             'block h-full w-full touch-none',
-            freeLookMode ? 'cursor-grab active:cursor-grabbing' : 'pointer-events-none',
+            freeLookMode && !launchMenuOpen
+              ? 'cursor-grab active:cursor-grabbing'
+              : 'pointer-events-none',
           )}
           aria-label="Interactive 3D first-person house walkthrough"
         />
@@ -766,12 +1060,16 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
         />
       </div>
 
-      {/* Projected Diegetic 3D Hotspot Markers Layer (sits above story rail in unobstructed zones & Free-Look, below HUD & Drawer) */}
+      {/* Projected Diegetic 3D Hotspot Markers Layer (filtered by active persona & suppressed while Launch Menu is open) */}
       <div
-        className="pointer-events-none fixed inset-0 z-20 overflow-hidden"
+        className={cn(
+          'pointer-events-none fixed inset-0 z-20 overflow-hidden transition-opacity duration-200',
+          launchMenuOpen ? 'opacity-0' : 'opacity-100',
+        )}
         aria-label="Interactive 3D house directive hotspots"
+        aria-hidden={launchMenuOpen || undefined}
       >
-        {hotspotsList.map((hs) => {
+        {activeHotspots.map((hs) => {
           const isHovered = hoveredHotspotId === hs.id;
           return (
             <button
@@ -780,8 +1078,10 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
                 hotspotButtonRefs.current[hs.id] = el;
               }}
               type="button"
+              tabIndex={launchMenuOpen ? -1 : undefined}
               style={{ opacity: 0, pointerEvents: 'none', willChange: 'transform, opacity' }}
               onMouseEnter={() => {
+                if (launchMenuOpen) return;
                 setHoveredHotspotId(hs.id);
                 domHoveredRef.current = { recId: hs.recId, label: hs.shortTag };
               }}
@@ -792,6 +1092,7 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
                 }
               }}
               onClick={(e) => {
+                if (launchMenuOpen) return;
                 e.stopPropagation();
                 openCitationById(hs.recId, { x: e.clientX, y: e.clientY });
               }}

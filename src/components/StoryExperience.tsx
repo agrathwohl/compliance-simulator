@@ -1,11 +1,20 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Lenis from 'lenis';
-import { ArrowLeft, BookOpen, Compass, Database, Download, FileText } from 'lucide-react';
+import {
+  ArrowLeft,
+  BookOpen,
+  Compass,
+  Database,
+  Download,
+  FileText,
+  Users,
+} from 'lucide-react';
 import { FirstPersonHouseCanvas, TacticalHud } from '@/components/fps';
 import { CitationLink, CitationSystemRoot } from '@/components/citations';
 import { Act7Survival } from '@/components/explorer';
+import { SimulationMenuModal } from '@/components/menu';
 import {
   Act1Awakening,
   Act2Kitchen,
@@ -14,13 +23,19 @@ import {
   Act5Clinic,
   Act6Radar,
 } from '@/components/chapters';
-import { CHAPTERS } from '@/data/database';
+import {
+  PERSONA_META_MAP,
+  getChaptersForPersona,
+  getToolSlotsForPersona,
+} from '@/data/database';
 import {
   getAppState,
   setActiveChapter,
+  setActiveTool,
   setFreeLookMode,
   setScrollProgress,
-  useAppSelector,
+  syncStoreFromUrl,
+  useAppStore,
 } from '@/lib/appStore';
 import { cn } from '@/lib/cn';
 import { withBase } from '@/lib/paths';
@@ -32,9 +47,25 @@ export function StoryExperience() {
   const storyRootRef = useRef<HTMLDivElement>(null);
   const lenisRef = useRef<Lenis | null>(null);
 
-  const activeChapter = useAppSelector((s) => s.activeChapter);
-  const scrollProgress = useAppSelector((s) => s.scrollProgress);
-  const freeLookMode = useAppSelector((s) => s.freeLookMode);
+  const {
+    persona,
+    motherWorkMode,
+    launchMenuOpen,
+    activeChapter,
+    scrollProgress,
+    freeLookMode,
+  } = useAppStore();
+
+  const chapters = useMemo(
+    () => getChaptersForPersona(persona, motherWorkMode),
+    [persona, motherWorkMode],
+  );
+  const personaMeta = PERSONA_META_MAP[persona];
+
+  // Hydrate deep-link URL params (?persona=...&motherMode=...&menu=0) on client mount
+  useEffect(() => {
+    syncStoreFromUrl();
+  }, []);
 
   // Sync GSAP + ScrollTrigger + Lenis (with prefers-reduced-motion fallback)
   useEffect(() => {
@@ -57,7 +88,7 @@ export function StoryExperience() {
         prevent: (node) =>
           Boolean(
             node.closest?.(
-              'aside[aria-label="In-App Source Viewer Window"], [data-lenis-prevent]',
+              'aside[aria-label="In-App Source Viewer Window"], [data-lenis-prevent], [role="dialog"]',
             ),
           ),
       });
@@ -90,22 +121,32 @@ export function StoryExperience() {
         },
       });
 
-      // Discrete per-chapter activation + automatic matching ToolSlotId (1–6) swap
+      // Discrete per-chapter activation + automatic persona-matched ToolSlotId (1–6) swap
       const sections = rootEl.querySelectorAll<HTMLElement>('[data-chapter]');
       sections.forEach((sec) => {
         const chapterId = sec.dataset.chapter as ChapterId | undefined;
         if (!chapterId) return;
 
+        const activateChapter = () => {
+          const st = getAppState();
+          const personaChapters = getChaptersForPersona(st.persona, st.motherWorkMode);
+          const chMeta = personaChapters.find((c) => c.id === chapterId);
+          const slots = getToolSlotsForPersona(st.persona);
+          setActiveChapter(chapterId, { syncTool: true, syncProgress: false });
+          if (chMeta) {
+            const matchedSlot = slots.find((t) => t.slot === chMeta.defaultTool);
+            if (matchedSlot) {
+              setActiveTool(matchedSlot.slot);
+            }
+          }
+        };
+
         ScrollTrigger.create({
           trigger: sec,
           start: 'top 52%',
           end: 'bottom 48%',
-          onEnter: () => {
-            setActiveChapter(chapterId, { syncTool: true, syncProgress: false });
-          },
-          onEnterBack: () => {
-            setActiveChapter(chapterId, { syncTool: true, syncProgress: false });
-          },
+          onEnter: activateChapter,
+          onEnterBack: activateChapter,
         });
       });
     }, rootEl);
@@ -128,23 +169,36 @@ export function StoryExperience() {
     };
   }, []);
 
-  // Pause smooth scrolling only during Free-Look 3D exploration (keep left story scrollable beside non-modal Source Viewer)
+  // Re-measure ScrollTrigger cleanly whenever persona or motherWorkMode alters chapter heights
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      ScrollTrigger.refresh();
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [persona, motherWorkMode]);
+
+  // Pause Lenis wheel scrolling cleanly during Free-Look 3D exploration OR while Launch Menu modal is open
   useEffect(() => {
     const lenis = lenisRef.current;
     if (!lenis) return;
-    if (freeLookMode) {
+    if (freeLookMode || launchMenuOpen) {
       lenis.stop();
     } else {
       lenis.start();
     }
-  }, [freeLookMode]);
+  }, [freeLookMode, launchMenuOpen]);
 
-  // Escape key returns to story from Free-Look mode (if no citation modal/drawer owns Escape)
+  // Escape key returns to story from Free-Look mode (if no modal/citation drawer owns Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       const st = getAppState();
-      if (st.freeLookMode && !st.citationDrawerOpen && !st.hyperlinkPopup) {
+      if (
+        st.freeLookMode &&
+        !st.launchMenuOpen &&
+        !st.citationDrawerOpen &&
+        !st.hyperlinkPopup
+      ) {
         setFreeLookMode(false);
       }
     };
@@ -161,7 +215,7 @@ export function StoryExperience() {
     }
 
     const lenis = lenisRef.current;
-    if (lenis) {
+    if (lenis && !launchMenuOpen) {
       lenis.start();
       lenis.scrollTo(target, { offset: -96, duration: 1.0 });
     } else {
@@ -212,13 +266,16 @@ export function StoryExperience() {
           {/* Continuous progress hairline */}
           <div className="relative h-14 w-1 overflow-hidden rounded-full bg-slate-800">
             <div
-              className="w-full rounded-full bg-amber-400 transition-all duration-150"
-              style={{ height: `${Math.max(6, Math.round(scrollProgress * 100))}%` }}
+              className="w-full rounded-full transition-all duration-150"
+              style={{
+                height: `${Math.max(6, Math.round(scrollProgress * 100))}%`,
+                backgroundColor: personaMeta.accentHex,
+              }}
             />
           </div>
 
           <div className="flex flex-col items-center gap-1.5 pt-1">
-            {CHAPTERS.map((ch) => {
+            {chapters.map((ch) => {
               const isActive = activeChapter === ch.id;
               return (
                 <button
@@ -231,9 +288,10 @@ export function StoryExperience() {
                   className={cn(
                     'font-hud group relative flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-semibold transition-all cursor-pointer',
                     isActive
-                      ? 'bg-amber-400 text-slate-950 shadow-[0_0_14px_rgba(245,158,11,0.6)]'
+                      ? 'text-slate-950 shadow-[0_0_14px_rgba(245,158,11,0.55)]'
                       : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100',
                   )}
+                  style={isActive ? { backgroundColor: personaMeta.accentHex } : undefined}
                 >
                   {ch.actNumber}
                   <span className="pointer-events-none absolute left-9 whitespace-nowrap rounded-md border border-slate-700/80 bg-slate-950/95 px-2.5 py-1 text-[10.5px] font-medium text-slate-200 opacity-0 shadow-lg transition-opacity group-hover:opacity-100">
@@ -251,7 +309,9 @@ export function StoryExperience() {
         ref={storyRootRef}
         className={cn(
           'relative z-20 transition-all duration-500 ease-out',
-          freeLookMode ? 'pointer-events-none opacity-0 -translate-x-5' : 'opacity-100 translate-x-0',
+          freeLookMode
+            ? 'pointer-events-none opacity-0 -translate-x-5'
+            : 'opacity-100 translate-x-0',
         )}
       >
         {/* Acts I–VI: Left-Rail Editorial Story Column over Live 3D House */}
@@ -271,36 +331,45 @@ export function StoryExperience() {
           <Act7Survival />
         </div>
 
-        {/* Editorial Footer & Verifiable Primary Data Archive */}
+        {/* Editorial Footer & Verifiable Primary Data Archive (190-Rec Family + 130-Rec Solo) */}
         <footer className="relative z-20 px-4 pb-28 sm:px-6 lg:px-8">
           <div className="editorial-deck mx-auto max-w-6xl rounded-2xl p-6 sm:p-8">
-            <div className="grid gap-6 md:grid-cols-[1.2fr_1fr] md:items-start">
+            <div className="grid gap-6 md:grid-cols-[1.15fr_1fr] md:items-start">
               <div className="space-y-3">
                 <div className="font-hud flex items-center gap-2 text-[11px] font-semibold tracking-[0.18em] text-amber-400 uppercase">
                   <Compass className="h-3.5 w-3.5" />
-                  <span>Open Audit Archive · 100% Reconciled Primary Corpus</span>
+                  <span>Open Audit Archive · 190-Record Family &amp; 130-Record Solo Corpora</span>
                 </div>
                 <h2 className="text-2xl text-[#f4f1ea] sm:text-3xl">
-                  Inspect Every Record, Formula &amp; Federal Source Directly
+                  Inspect Every Record, Persona Formula &amp; Federal Source Directly
                 </h2>
                 <p className="text-sm leading-relaxed text-slate-300">
-                  Every hour, dollar, percentile, and contradiction in this interactive audit
-                  reconciles to <span className="font-hud text-emerald-300">0.00h / $0</span>{' '}
-                  variance across all 130 recommendations (version{' '}
-                  <span className="font-hud">2026.12.07</span>) and 23 authoritative external U.S.
-                  benchmarks. Download the raw JSON corpus or read the complete analytical reports
-                  below.
+                  Every hour, dollar, tax bracket, contradiction, and probability bound in this
+                  interactive simulator reconciles to{' '}
+                  <span className="font-hud text-emerald-300">0.00h / $0</span> variance across all{' '}
+                  <strong className="text-[#f4f1ea]">190 multi-persona family directives</strong>{' '}
+                  (version <span className="font-hud">2026.12.08</span>, 4 playable roles + SAHM /
+                  Part-Time toggle), the bit-for-bit preserved{' '}
+                  <strong className="text-[#f4f1ea]">130-record solo baseline</strong> (version{' '}
+                  <span className="font-hud">2026.12.07</span>), and 36+ Python-verified external
+                  U.S. federal benchmarks.
                 </p>
 
                 <div className="flex flex-wrap gap-2 pt-1">
+                  <CitationLink id="report-family-synthesis" variant="pill">
+                    2×2 Family Synthesis
+                  </CitationLink>
+                  <CitationLink id="report-family-benchmarks" variant="pill">
+                    Family Benchmarks
+                  </CitationLink>
                   <CitationLink id="report-main-analysis" variant="pill">
-                    Life-Impact Synthesis
+                    Solo Life-Impact Synthesis
                   </CitationLink>
                   <CitationLink id="report-quant" variant="pill">
-                    Quantitative Audit
+                    Solo Quant Audit
                   </CitationLink>
                   <CitationLink id="report-benchmarks" variant="pill">
-                    External Benchmarks
+                    Solo Benchmarks
                   </CitationLink>
                   <CitationLink id="report-qualitative" variant="pill">
                     Qualitative &amp; Legal Audit
@@ -308,79 +377,153 @@ export function StoryExperience() {
                 </div>
               </div>
 
-              <div className="space-y-2.5">
-                <div className="font-hud text-[10.5px] font-semibold tracking-[0.16em] text-slate-400 uppercase">
-                  Direct Static Downloads &amp; Raw Files
+              <div className="space-y-3">
+                {/* Multi-Persona 190-Record Family Corpus Downloads */}
+                <div className="space-y-2">
+                  <div className="font-hud flex items-center gap-1.5 text-[10.5px] font-semibold tracking-[0.16em] text-sky-400 uppercase">
+                    <Users className="h-3 w-3" />
+                    <span>2×2 Multi-Persona Family Corpus (190 Records)</span>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <a
+                      href={withBase('/data/federal-recommendations-family-db.json')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="editorial-subcard group flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs transition-colors hover:border-sky-400/50"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Database className="h-4 w-4 shrink-0 text-sky-400" />
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-[#f4f1ea] group-hover:text-sky-200">
+                            federal-recommendations-family-db.json
+                          </div>
+                          <div className="font-hud text-[10px] text-slate-400">
+                            All 190 Records · 4 Roles + PT Toggle · 0.00h Variance
+                          </div>
+                        </div>
+                      </div>
+                      <Download className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-sky-300" />
+                    </a>
+
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      <a
+                        href={withBase('/docs/federal-recommendations-family-impact-analysis.md')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="editorial-subcard group flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs transition-colors hover:border-emerald-400/50"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <BookOpen className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-[#f4f1ea] group-hover:text-emerald-200">
+                              Family Impact Synthesis
+                            </div>
+                            <div className="font-hud text-[9.5px] text-slate-400">
+                              14.8k-word MD Report
+                            </div>
+                          </div>
+                        </div>
+                        <Download className="h-3 w-3 shrink-0 text-slate-400 group-hover:text-emerald-300" />
+                      </a>
+
+                      <a
+                        href={withBase('/docs/research/swarm_family_benchmarks_report.md')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="editorial-subcard group flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs transition-colors hover:border-violet-400/50"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FileText className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-[#f4f1ea] group-hover:text-violet-200">
+                              Family Benchmarks MD
+                            </div>
+                            <div className="font-hud text-[9.5px] text-slate-400">
+                              IRS/USDA/KFF/ATUS Audit
+                            </div>
+                          </div>
+                        </div>
+                        <Download className="h-3 w-3 shrink-0 text-slate-400 group-hover:text-violet-200" />
+                      </a>
+                    </div>
+                  </div>
                 </div>
-                <div className="grid gap-2">
-                  <a
-                    href={withBase('/data/federal-recommendations-db.json')}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="editorial-subcard group flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs transition-colors hover:border-amber-400/50"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <Database className="h-4 w-4 text-amber-400" />
-                      <div>
-                        <div className="font-semibold text-[#f4f1ea] group-hover:text-amber-200">
-                          federal-recommendations-db.json
-                        </div>
-                        <div className="font-hud text-[10px] text-slate-400">
-                          All 130 Records · Structured Schema · 100% Reconciled
+
+                {/* Solo 130-Record Baseline Corpus Downloads */}
+                <div className="space-y-2 border-t border-slate-800/80 pt-2.5">
+                  <div className="font-hud text-[10.5px] font-semibold tracking-[0.16em] text-amber-400/90 uppercase">
+                    Solo Homeowner Baseline Archive (130 Records)
+                  </div>
+                  <div className="grid gap-1.5">
+                    <a
+                      href={withBase('/data/federal-recommendations-db.json')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="editorial-subcard group flex items-center justify-between gap-3 rounded-xl px-3.5 py-2 text-xs transition-colors hover:border-amber-400/50"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Database className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-[#f4f1ea] group-hover:text-amber-200">
+                            federal-recommendations-db.json
+                          </div>
+                          <div className="font-hud text-[10px] text-slate-400">
+                            Original 130 Solo Records · Preserved Bit-for-Bit
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <Download className="h-3.5 w-3.5 text-slate-400 group-hover:text-amber-300" />
-                  </a>
+                      <Download className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-amber-300" />
+                    </a>
 
-                  <a
-                    href={withBase('/docs/federal-recommendations-life-impact-analysis.md')}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="editorial-subcard group flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs transition-colors hover:border-sky-400/50"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <BookOpen className="h-4 w-4 text-sky-400" />
-                      <div>
-                        <div className="font-semibold text-[#f4f1ea] group-hover:text-sky-200">
-                          federal-recommendations-life-impact-analysis.md
-                        </div>
-                        <div className="font-hud text-[10px] text-slate-400">
-                          Complete 13-Section Synthesis Report (Markdown)
+                    <a
+                      href={withBase('/docs/federal-recommendations-life-impact-analysis.md')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="editorial-subcard group flex items-center justify-between gap-3 rounded-xl px-3.5 py-2 text-xs transition-colors hover:border-sky-400/50"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <BookOpen className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-[#f4f1ea] group-hover:text-sky-200">
+                            federal-recommendations-life-impact-analysis.md
+                          </div>
+                          <div className="font-hud text-[10px] text-slate-400">
+                            Complete 13-Section Solo Synthesis (Markdown)
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <Download className="h-3.5 w-3.5 text-slate-400 group-hover:text-sky-300" />
-                  </a>
+                      <Download className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-sky-300" />
+                    </a>
 
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <a
-                      href={withBase('/docs/research/swarm_quant_report.md')}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="editorial-subcard font-hud flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[10px] text-slate-300 transition-colors hover:border-amber-400/40 hover:text-amber-200"
-                    >
-                      <FileText className="h-3 w-3 text-amber-400" />
-                      <span>Quant MD</span>
-                    </a>
-                    <a
-                      href={withBase('/docs/research/swarm_benchmarks_report.md')}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="editorial-subcard font-hud flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[10px] text-slate-300 transition-colors hover:border-sky-400/40 hover:text-sky-200"
-                    >
-                      <FileText className="h-3 w-3 text-sky-400" />
-                      <span>Bench MD</span>
-                    </a>
-                    <a
-                      href={withBase('/docs/research/swarm_qualitative_report.md')}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="editorial-subcard font-hud flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[10px] text-slate-300 transition-colors hover:border-emerald-400/40 hover:text-emerald-200"
-                    >
-                      <FileText className="h-3 w-3 text-emerald-400" />
-                      <span>Qual MD</span>
-                    </a>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <a
+                        href={withBase('/docs/research/swarm_quant_report.md')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="editorial-subcard font-hud flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[10px] text-slate-300 transition-colors hover:border-amber-400/40 hover:text-amber-200"
+                      >
+                        <FileText className="h-3 w-3 text-amber-400" />
+                        <span>Quant MD</span>
+                      </a>
+                      <a
+                        href={withBase('/docs/research/swarm_benchmarks_report.md')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="editorial-subcard font-hud flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[10px] text-slate-300 transition-colors hover:border-sky-400/40 hover:text-sky-200"
+                      >
+                        <FileText className="h-3 w-3 text-sky-400" />
+                        <span>Bench MD</span>
+                      </a>
+                      <a
+                        href={withBase('/docs/research/swarm_qualitative_report.md')}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="editorial-subcard font-hud flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[10px] text-slate-300 transition-colors hover:border-emerald-400/40 hover:text-emerald-200"
+                      >
+                        <FileText className="h-3 w-3 text-emerald-400" />
+                        <span>Qual MD</span>
+                      </a>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -388,6 +531,9 @@ export function StoryExperience() {
           </div>
         </footer>
       </main>
+
+      {/* Counter-Strike-Style 2×2 Household & Role Launch Menu Modal */}
+      <SimulationMenuModal />
 
       {/* Dual In-App Source Viewer Drawer + Native Right-Click Direct Hyperlink Popup */}
       <CitationSystemRoot />

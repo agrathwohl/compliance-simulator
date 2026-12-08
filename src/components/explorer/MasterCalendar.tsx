@@ -11,16 +11,25 @@ import {
 } from 'lucide-react';
 import { CitationLink } from '@/components/citations';
 import {
-  MASTER_CALENDAR_GROUPS,
-  RECOMMENDATION_MAP,
+  getCalendarGroupsForPersona,
+  getLegallyBindingRecsForPersona,
+  getPersonaSummary,
+  getRecommendationsForPersona,
 } from '@/data/database';
+import { useAppStore } from '@/lib/appStore';
 import { cn } from '@/lib/cn';
 import type {
   Applicability,
   CalendarCadenceGroup,
   CalendarGroupId,
-  RecommendationRecord,
+  ResolvedRecommendation,
 } from '@/types';
+import {
+  formatRoleFocusCompact,
+  getPersonaShortModeLabel,
+  getRoleFocusChipStyle,
+  isMarriedPersona,
+} from './roleFormatting';
 
 type HorizonSelection = 'all' | CalendarGroupId;
 type ApplicabilityFilter = 'all' | Applicability;
@@ -29,65 +38,97 @@ function formatEvents(n: number): string {
   return Number.isInteger(n) ? n.toLocaleString() : n.toFixed(2);
 }
 
-function isLegallyBinding(rec: RecommendationRecord): boolean {
+function isLegallyBinding(rec: ResolvedRecommendation): boolean {
   return (
     rec.classification.binding_status === 'statutory_mandatory' ||
     rec.classification.binding_status === 'regulatory_conditional_mandatory'
   );
 }
 
-function getGroupEventsPerYear(group: CalendarCadenceGroup): number {
-  return Math.round(
-    group.recIds.reduce((sum, id) => {
-      const rec = RECOMMENDATION_MAP[id];
-      return sum + (rec ? rec.time.occurrences_per_yr : 0);
-    }, 0) * 100,
-  ) / 100;
-}
-
 export function MasterCalendar() {
+  const { persona, motherWorkMode } = useAppStore();
   const [selectedHorizon, setSelectedHorizon] = useState<HorizonSelection>('all');
   const [appFilter, setAppFilter] = useState<ApplicabilityFilter>('all');
   const [bindingOnly, setBindingOnly] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
+  const married = isMarriedPersona(persona);
+
+  const calendarGroups = useMemo(
+    () => getCalendarGroupsForPersona(persona, motherWorkMode),
+    [persona, motherWorkMode],
+  );
+  const activePersonaRecs = useMemo(
+    () => getRecommendationsForPersona(persona, motherWorkMode),
+    [persona, motherWorkMode],
+  );
+  const resolvedMap = useMemo(
+    () => new Map(activePersonaRecs.map((r) => [r.id, r])),
+    [activePersonaRecs],
+  );
+  const summary = useMemo(
+    () => getPersonaSummary(persona, motherWorkMode),
+    [persona, motherWorkMode],
+  );
+  const legalCount = useMemo(
+    () => getLegallyBindingRecsForPersona(persona, motherWorkMode).length,
+    [persona, motherWorkMode],
+  );
+
+  const totalPersonaRecs = summary.overall_all_records.record_count;
+  const universalCount = summary.by_applicability.universal.record_count;
+  const ageSubsetCount = summary.by_applicability.age_subset.record_count;
+  const conditionalCount = summary.by_applicability.conditional.record_count;
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  const matchesFilters = (rec: RecommendationRecord): boolean => {
-    if (appFilter !== 'all' && rec.classification.applicability !== appFilter) {
+  const matchesFilters = (rec: ResolvedRecommendation): boolean => {
+    if (appFilter !== 'all' && rec.applicability !== appFilter) {
       return false;
     }
     if (bindingOnly && !isLegallyBinding(rec)) {
       return false;
     }
     if (normalizedQuery) {
-      const hay = `${rec.id} ${rec.title} ${rec.provenance.dept_or_agency} ${rec.provenance.issuing_body} ${rec.directive}`.toLowerCase();
+      const hay =
+        `${rec.id} ${rec.title} ${rec.provenance.dept_or_agency} ${rec.provenance.issuing_body} ${rec.directive} ${rec.persona_note} ${rec.role_focus}`.toLowerCase();
       if (!hay.includes(normalizedQuery)) return false;
     }
     return true;
   };
 
+  const getGroupEventsPerYear = (group: CalendarCadenceGroup): number => {
+    return (
+      Math.round(
+        group.recIds.reduce((sum, id) => {
+          const rec = resolvedMap.get(id);
+          return sum + (rec ? rec.occurrences_per_yr : 0);
+        }, 0) * 100,
+      ) / 100
+    );
+  };
+
   const visibleGroups = useMemo(() => {
     const baseGroups =
       selectedHorizon === 'all'
-        ? MASTER_CALENDAR_GROUPS
-        : MASTER_CALENDAR_GROUPS.filter((g) => g.id === selectedHorizon);
+        ? calendarGroups
+        : calendarGroups.filter((g) => g.id === selectedHorizon);
 
     return baseGroups
       .map((group) => {
         const filteredSubGroups = group.subGroups
           .map((sg) => {
             const recs = sg.recIds
-              .map((id) => RECOMMENDATION_MAP[id])
-              .filter((r): r is RecommendationRecord => Boolean(r && matchesFilters(r)));
+              .map((id) => resolvedMap.get(id))
+              .filter((r): r is ResolvedRecommendation => Boolean(r && matchesFilters(r)));
             const wakingHrs =
               Math.round(
                 recs.reduce(
-                  (s, r) => s + (r.time.mode === 'biological_sleep' ? 0 : r.time.annual_hrs),
+                  (s, r) => s + (r.time.mode === 'biological_sleep' ? 0 : r.annual_hrs),
                   0,
                 ) * 100,
               ) / 100;
-            const usd = recs.reduce((s, r) => s + r.implications.est_annual_usd, 0);
+            const usd = recs.reduce((s, r) => s + r.est_annual_usd, 0);
             return { ...sg, recs, wakingHrs, usd };
           })
           .filter((sg) => sg.recs.length > 0);
@@ -95,19 +136,16 @@ export function MasterCalendar() {
         const matchedRecs = filteredSubGroups.flatMap((sg) => sg.recs);
         const matchedEvents =
           Math.round(
-            matchedRecs.reduce((s, r) => s + r.time.occurrences_per_yr, 0) * 100,
+            matchedRecs.reduce((s, r) => s + r.occurrences_per_yr, 0) * 100,
           ) / 100;
         const matchedWakingHrs =
           Math.round(
             matchedRecs.reduce(
-              (s, r) => s + (r.time.mode === 'biological_sleep' ? 0 : r.time.annual_hrs),
+              (s, r) => s + (r.time.mode === 'biological_sleep' ? 0 : r.annual_hrs),
               0,
             ) * 100,
           ) / 100;
-        const matchedUsd = matchedRecs.reduce(
-          (s, r) => s + r.implications.est_annual_usd,
-          0,
-        );
+        const matchedUsd = matchedRecs.reduce((s, r) => s + r.est_annual_usd, 0);
 
         return {
           group,
@@ -119,7 +157,7 @@ export function MasterCalendar() {
         };
       })
       .filter((item) => item.matchedCount > 0);
-  }, [selectedHorizon, appFilter, bindingOnly, normalizedQuery]);
+  }, [calendarGroups, resolvedMap, selectedHorizon, appFilter, bindingOnly, normalizedQuery]);
 
   const totalVisibleRecs = useMemo(
     () => visibleGroups.reduce((s, g) => s + g.matchedCount, 0),
@@ -140,15 +178,18 @@ export function MasterCalendar() {
 
   return (
     <div className="space-y-5">
-      {/* Horizon Selector Bar (All 8 Operational Horizons = 130/130) */}
+      {/* Horizon Selector Bar (All 8 Operational Horizons for Active Persona) */}
       <div className="rounded-2xl border border-slate-700/80 bg-slate-950/75 p-4 backdrop-blur-md">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-widest text-amber-300">
             <Calendar className="h-4 w-4" />
-            <span>8 Operational Horizons · Complete 130/130 Audit Schedule</span>
+            <span>
+              8 Operational Horizons · {getPersonaShortModeLabel(persona, motherWorkMode)} (
+              {totalPersonaRecs}/{totalPersonaRecs})
+            </span>
           </div>
           <div className="font-mono text-[11px] text-slate-300">
-            Showing <strong className="text-ivory">{totalVisibleRecs}</strong>/130 ·{' '}
+            Showing <strong className="text-ivory">{totalVisibleRecs}</strong>/{totalPersonaRecs} ·{' '}
             <strong className="text-amber-200">{totalVisibleWakingHrs.toFixed(2)}h</strong> waking ·{' '}
             <strong className="text-emerald-300">${totalVisibleUsd.toLocaleString()}</strong>/yr
           </div>
@@ -166,10 +207,10 @@ export function MasterCalendar() {
                 : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:border-slate-600 hover:text-white',
             )}
           >
-            All Horizons <span className="text-slate-400 ml-1">(130)</span>
+            All Horizons <span className="text-slate-400 ml-1">({totalPersonaRecs})</span>
           </button>
 
-          {MASTER_CALENDAR_GROUPS.map((group) => {
+          {calendarGroups.map((group) => {
             const active = selectedHorizon === group.id;
             return (
               <button
@@ -206,9 +247,9 @@ export function MasterCalendar() {
             {(
               [
                 { id: 'all', label: 'All Scopes' },
-                { id: 'universal', label: 'Universal (102)' },
-                { id: 'age_subset', label: '[A] Age-Subset (5)' },
-                { id: 'conditional', label: '[C] Conditional (23)' },
+                { id: 'universal', label: `Universal (${universalCount})` },
+                { id: 'age_subset', label: `[A] Age-Subset (${ageSubsetCount})` },
+                { id: 'conditional', label: `[C] Conditional (${conditionalCount})` },
               ] as const
             ).map((opt) => (
               <button
@@ -237,7 +278,7 @@ export function MasterCalendar() {
               )}
             >
               <Scale className="h-3 w-3" />
-              <span>Legally Binding Only (18)</span>
+              <span>Legally Binding Only ({legalCount})</span>
             </button>
           </div>
 
@@ -249,7 +290,7 @@ export function MasterCalendar() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter calendar directives…"
+                placeholder="Filter calendar or role notes…"
                 className="w-full rounded-lg border border-slate-700/80 bg-slate-900/90 py-1.5 pl-8 pr-7 font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
               />
               {searchQuery && (
@@ -393,17 +434,17 @@ export function MasterCalendar() {
                                 <div className="min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     <CitationLink id={rec.id} variant="badge" />
-                                    {rec.classification.applicability === 'conditional' && (
+                                    {rec.applicability === 'conditional' && (
                                       <span
-                                        title={rec.classification.condition ?? 'Conditional trigger'}
+                                        title={rec.condition_note ?? rec.classification.condition ?? 'Conditional trigger'}
                                         className="rounded border border-purple-500/45 bg-purple-950/75 px-1 py-0.5 font-mono text-[9px] font-semibold text-purple-200"
                                       >
                                         [C]
                                       </span>
                                     )}
-                                    {rec.classification.applicability === 'age_subset' && (
+                                    {rec.applicability === 'age_subset' && (
                                       <span
-                                        title={rec.classification.condition ?? 'Age-subset milestone'}
+                                        title={rec.condition_note ?? rec.classification.condition ?? 'Age-subset milestone'}
                                         className="rounded border border-sky-500/45 bg-sky-950/75 px-1 py-0.5 font-mono text-[9px] font-semibold text-sky-200"
                                       >
                                         [A]
@@ -423,6 +464,16 @@ export function MasterCalendar() {
                                           : 'COND LAW'}
                                       </span>
                                     )}
+                                    {married && (
+                                      <span
+                                        className={cn(
+                                          'rounded border px-1 py-0.5 font-mono text-[9px] font-semibold',
+                                          getRoleFocusChipStyle(rec.role_focus),
+                                        )}
+                                      >
+                                        {formatRoleFocusCompact(rec.role_focus)}
+                                      </span>
+                                    )}
                                     <span className="text-xs font-medium text-slate-100 leading-snug">
                                       {rec.title}
                                     </span>
@@ -431,9 +482,9 @@ export function MasterCalendar() {
                                     <span className="truncate max-w-[230px]">
                                       {rec.provenance.issuing_body}
                                     </span>
-                                    {rec.classification.condition && (
+                                    {(rec.condition_note ?? rec.classification.condition) && (
                                       <span className="text-purple-300/85 truncate max-w-[260px]">
-                                        · {rec.classification.condition}
+                                        · {rec.condition_note ?? rec.classification.condition}
                                       </span>
                                     )}
                                   </div>
@@ -443,14 +494,14 @@ export function MasterCalendar() {
                                   <div className="text-amber-200 font-semibold">
                                     {rec.time.mode === 'biological_sleep'
                                       ? '2,555h sleep'
-                                      : `${rec.time.annual_hrs.toFixed(2)}h`}
+                                      : `${rec.annual_hrs.toFixed(2)}h`}
                                   </div>
                                   <div className="text-slate-500">
-                                    {formatEvents(rec.time.occurrences_per_yr)}× {rec.time.min_per_occurrence}m
+                                    {formatEvents(rec.occurrences_per_yr)}× {rec.min_per_occurrence}m
                                   </div>
-                                  {rec.implications.est_annual_usd > 0 && (
+                                  {rec.est_annual_usd > 0 && (
                                     <div className="text-emerald-300">
-                                      ${rec.implications.est_annual_usd.toLocaleString()}
+                                      ${rec.est_annual_usd.toLocaleString()}
                                     </div>
                                   )}
                                 </div>

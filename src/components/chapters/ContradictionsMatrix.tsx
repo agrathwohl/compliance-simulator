@@ -1,12 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowLeftRight, Filter } from 'lucide-react';
 import { CitationLink } from '@/components/citations';
-import { INTERAGENCY_CONTRADICTIONS } from '@/data/database';
+import { getContradictionsForPersona } from '@/data/database';
+import { useAppStore } from '@/lib/appStore';
 import { cn } from '@/lib/cn';
 
-type ClashFilter = 'all' | 'house-yard' | 'life-digital' | 'money-legal';
+type ClashFilter = 'all' | 'family' | 'house-yard' | 'life-digital' | 'money-legal';
 
-const CLASH_CATEGORY: Record<string, ClashFilter> = {
+const CLASH_CATEGORY: Record<string, Exclude<ClashFilter, 'all'>> = {
   'conflict-1-sleep-vs-stack': 'life-digital',
   'conflict-2-spend-vs-savings': 'money-legal',
   'conflict-3-diy-vs-lethality': 'house-yard',
@@ -15,23 +16,69 @@ const CLASH_CATEGORY: Record<string, ClashFilter> = {
   'conflict-6-yard-vs-wildlife': 'house-yard',
   'conflict-7-airseal-vs-radon': 'house-yard',
   'conflict-8-candor-vs-underwriting': 'money-legal',
+  'conflict-9-osg-burnout-vs-60hr-stack': 'family',
+  'conflict-10-4p-groceries-vs-insolvency': 'family',
+  'conflict-11-form2441-vs-parttime-squeeze': 'family',
+  'conflict-12-youth-screens-vs-k12-portals': 'family',
+  'conflict-13-lockdown-vs-spousal-continuity': 'family',
+  'conflict-14-youth-sports-vs-pediatric-sleep': 'family',
 };
 
-const FILTER_OPTIONS: Array<{ id: ClashFilter; label: string }> = [
-  { id: 'all', label: 'All 8 Clashes' },
-  { id: 'house-yard', label: 'House & Yard (3)' },
-  { id: 'life-digital', label: 'Lifestyle & Cyber (3)' },
-  { id: 'money-legal', label: 'Finance & Privacy (2)' },
-];
-
 export function ContradictionsMatrix() {
+  const { persona } = useAppStore();
+  const isMarried = persona === 'married-father' || persona === 'married-mother';
+
+  const personaConflicts = useMemo(() => getContradictionsForPersona(persona), [persona]);
+
   const [filter, setFilter] = useState<ClashFilter>('all');
-  const [selectedId, setSelectedId] = useState<string>('conflict-7-airseal-vs-radon');
+  const [selectedId, setSelectedId] = useState<string>(
+    isMarried ? 'conflict-9-osg-burnout-vs-60hr-stack' : 'conflict-7-airseal-vs-radon',
+  );
+
+  // Sync valid default selection and filter cleanly on persona change
+  useEffect(() => {
+    setFilter('all');
+    const preferred = isMarried
+      ? 'conflict-9-osg-burnout-vs-60hr-stack'
+      : 'conflict-7-airseal-vs-radon';
+    const hasPreferred = personaConflicts.some((c) => c.id === preferred);
+    setSelectedId(hasPreferred ? preferred : (personaConflicts[0]?.id ?? ''));
+  }, [persona, isMarried, personaConflicts]);
+
+  const filterOptions = useMemo(() => {
+    const countCat = (cat: Exclude<ClashFilter, 'all'>) =>
+      personaConflicts.filter((c) => CLASH_CATEGORY[c.id] === cat).length;
+
+    const opts: Array<{ id: ClashFilter; label: string }> = [
+      { id: 'all', label: `All ${personaConflicts.length} Clashes` },
+    ];
+    if (countCat('family') > 0) {
+      opts.push({ id: 'family', label: `Family & Kids (${countCat('family')})` });
+    }
+    if (countCat('house-yard') > 0) {
+      opts.push({ id: 'house-yard', label: `House & Yard (${countCat('house-yard')})` });
+    }
+    if (countCat('life-digital') > 0) {
+      opts.push({ id: 'life-digital', label: `Lifestyle & Cyber (${countCat('life-digital')})` });
+    }
+    if (countCat('money-legal') > 0) {
+      opts.push({ id: 'money-legal', label: `Finance & Privacy (${countCat('money-legal')})` });
+    }
+    return opts;
+  }, [personaConflicts]);
 
   const visibleConflicts = useMemo(() => {
-    if (filter === 'all') return INTERAGENCY_CONTRADICTIONS;
-    return INTERAGENCY_CONTRADICTIONS.filter((c) => CLASH_CATEGORY[c.id] === filter);
-  }, [filter]);
+    const ordered = isMarried
+      ? [...personaConflicts].sort((a, b) => {
+          const aFam = a.scope === 'family' ? 0 : 1;
+          const bFam = b.scope === 'family' ? 0 : 1;
+          return aFam - bFam || a.number - b.number;
+        })
+      : personaConflicts;
+
+    if (filter === 'all') return ordered;
+    return ordered.filter((c) => CLASH_CATEGORY[c.id] === filter);
+  }, [personaConflicts, filter, isMarried]);
 
   return (
     <div className="editorial-subcard rounded-2xl p-4 sm:p-5 space-y-4">
@@ -40,16 +87,21 @@ export function ContradictionsMatrix() {
         <div>
           <div className="font-hud flex items-center gap-2 text-[11px] font-semibold tracking-[0.16em] text-rose-400 uppercase">
             <AlertTriangle className="h-3.5 w-3.5" />
-            <span>The 8 Verifiable Inter-Agency Contradictions</span>
+            <span>
+              {isMarried
+                ? `${personaConflicts.length} Verifiable Family & Home Inter-Agency Contradictions`
+                : 'The 8 Verifiable Solo Inter-Agency Contradictions'}
+            </span>
           </div>
           <p className="mt-0.5 text-xs text-slate-400">
-            29 federal agencies optimize in silos. Select any collision card to inspect opposing directives.
+            29 federal agencies optimize in silos. Select any collision card to inspect opposing
+            directives.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
           <Filter className="mr-1 h-3 w-3 text-slate-500" aria-hidden="true" />
-          {FILTER_OPTIONS.map((opt) => (
+          {filterOptions.map((opt) => (
             <button
               key={opt.id}
               type="button"
@@ -71,6 +123,7 @@ export function ContradictionsMatrix() {
       <div className="space-y-2.5">
         {visibleConflicts.map((clash) => {
           const isOpen = selectedId === clash.id;
+          const isFamilyClash = clash.scope === 'family';
           return (
             <div
               key={clash.id}
@@ -92,6 +145,11 @@ export function ContradictionsMatrix() {
                     <span className="font-hud inline-flex h-5 items-center rounded bg-rose-500/20 px-1.5 text-[10px] font-bold text-rose-300 ring-1 ring-rose-500/35">
                       CLASH #{clash.number}
                     </span>
+                    {isFamilyClash && (
+                      <span className="font-hud inline-flex h-5 items-center rounded bg-sky-500/20 px-1.5 text-[9.5px] font-semibold text-sky-300 ring-1 ring-sky-400/35 uppercase">
+                        Family
+                      </span>
+                    )}
                     <span className="font-hud text-[10px] text-amber-300/90">
                       {clash.leftAgencies}
                     </span>
@@ -148,8 +206,11 @@ export function ContradictionsMatrix() {
         <span>
           Source: Cross-corpus structural conflict audit across 29 federal parent entities.
         </span>
-        <CitationLink id="report-qualitative" variant="badge">
-          Qualitative Audit §4
+        <CitationLink
+          id={isMarried ? 'report-family-synthesis' : 'report-qualitative'}
+          variant="badge"
+        >
+          {isMarried ? 'Family Synthesis §6.2' : 'Qualitative Audit §4'}
         </CitationLink>
       </div>
     </div>

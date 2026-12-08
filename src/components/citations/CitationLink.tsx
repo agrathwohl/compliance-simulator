@@ -1,7 +1,7 @@
 import type React from 'react';
 import { BookOpen, ExternalLink, FileText } from 'lucide-react';
 import { getCitationById } from '@/data/database';
-import { openCitation } from '@/lib/appStore';
+import { getAppState, openCitation } from '@/lib/appStore';
 import { cn } from '@/lib/cn';
 import { withBase } from '@/lib/paths';
 import type { CitationKind } from '@/types';
@@ -96,7 +96,9 @@ export function CitationLink({
     }
     e.preventDefault();
     e.stopPropagation();
-    openCitation(citation, { x: e.clientX, y: e.clientY });
+    const { persona, motherWorkMode } = getAppState();
+    const liveCitation = getCitationById(id, persona, motherWorkMode) ?? citation;
+    openCitation(liveCitation, { x: e.clientX, y: e.clientY });
   };
 
   const resolvedUrl = withBase(citation.url);
