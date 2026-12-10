@@ -37,7 +37,6 @@ import {
   syncStoreFromUrl,
   useAppStore,
 } from '@/lib/appStore';
-import { triggerAudioGesture } from '@/lib/audio';
 import { cn } from '@/lib/cn';
 import { withBase } from '@/lib/paths';
 import type { ChapterId } from '@/types';
@@ -47,15 +46,12 @@ gsap.registerPlugin(ScrollTrigger);
 export function StoryExperience() {
   const storyRootRef = useRef<HTMLDivElement>(null);
   const lenisRef = useRef<Lenis | null>(null);
-  const lastAutoChapterSyncMsRef = useRef<number>(0);
-  const lastToolKeypressMsRef = useRef<number>(0);
 
   const {
     persona,
     motherWorkMode,
     launchMenuOpen,
     activeChapter,
-    activeTool,
     scrollProgress,
     freeLookMode,
   } = useAppStore();
@@ -132,7 +128,6 @@ export function StoryExperience() {
         if (!chapterId) return;
 
         const activateChapter = () => {
-          lastAutoChapterSyncMsRef.current = performance.now();
           const st = getAppState();
           const personaChapters = getChaptersForPersona(st.persona, st.motherWorkMode);
           const chMeta = personaChapters.find((c) => c.id === chapterId);
@@ -193,29 +188,9 @@ export function StoryExperience() {
     }
   }, [freeLookMode, launchMenuOpen]);
 
-  // Track [1]–[6] keypresses (handled directly by FirstPersonHouseCanvas) & Escape to exit Free-Look
+  // Escape key returns to story from Free-Look mode (if no modal/citation drawer owns Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        e.key >= '1' &&
-        e.key <= '6' &&
-        !(
-          e.target instanceof HTMLElement &&
-          (e.target.tagName === 'INPUT' ||
-            e.target.tagName === 'TEXTAREA' ||
-            e.target.tagName === 'SELECT' ||
-            e.target.isContentEditable)
-        )
-      ) {
-        if (!getAppState().launchMenuOpen) {
-          lastToolKeypressMsRef.current = performance.now();
-        }
-        return;
-      }
-
       if (e.key !== 'Escape') return;
       const st = getAppState();
       if (
@@ -231,52 +206,9 @@ export function StoryExperience() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Trigger tool-swap resonance ONLY on explicit HUD tool-slot clicks (suppresses auto-scroll
-  // chapter sync spam, persona/launch transitions, and [1]–[6] keypresses already handled by canvas)
-  const prevStoryAudioRef = useRef({
-    activeTool,
-    activeChapter,
-    persona,
-    motherWorkMode,
-    launchMenuOpen,
-  });
-
-  useEffect(() => {
-    const prev = prevStoryAudioRef.current;
-    prevStoryAudioRef.current = {
-      activeTool,
-      activeChapter,
-      persona,
-      motherWorkMode,
-      launchMenuOpen,
-    };
-
-    if (
-      prev.activeTool !== activeTool &&
-      prev.activeChapter === activeChapter &&
-      prev.persona === persona &&
-      prev.motherWorkMode === motherWorkMode &&
-      !launchMenuOpen &&
-      !prev.launchMenuOpen
-    ) {
-      const now = performance.now();
-      const fromAutoScroll = now - lastAutoChapterSyncMsRef.current < 100;
-      const fromKeypress = now - lastToolKeypressMsRef.current < 150;
-      if (!fromAutoScroll && !fromKeypress) {
-        triggerAudioGesture('tool-swap', { slot: activeTool });
-      }
-    }
-  }, [activeTool, activeChapter, persona, motherWorkMode, launchMenuOpen]);
-
   const jumpToChapter = (chapterId: ChapterId) => {
     const target = document.getElementById(chapterId);
     if (!target) return;
-
-    lastAutoChapterSyncMsRef.current = performance.now();
-    const targetChapter = chapters.find((ch) => ch.id === chapterId);
-    if (targetChapter && targetChapter.id !== activeChapter) {
-      triggerAudioGesture('tool-swap', { slot: targetChapter.defaultTool });
-    }
 
     if (freeLookMode) {
       setFreeLookMode(false);

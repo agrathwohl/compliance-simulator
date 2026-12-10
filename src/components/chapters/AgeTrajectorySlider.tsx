@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Activity, AlertCircle, Baby, Calendar } from 'lucide-react';
 import { CitationLink } from '@/components/citations';
 import {
@@ -7,10 +7,7 @@ import {
   getAgeBracketsForPersona,
 } from '@/data/database';
 import { setSelectedAge, useAppStore } from '@/lib/appStore';
-import { triggerAudioGesture } from '@/lib/audio';
 import { cn } from '@/lib/cn';
-
-const REGULATORY_AGE_MILESTONES = [45, 50, 55, 60] as const;
 
 const MALE_AGE_SUBSET_META = [
   { id: 'REC-020', label: 'Hep B Catch-Up', ages: '40–59' },
@@ -135,47 +132,6 @@ export function AgeTrajectorySlider() {
   const isMarried = persona === 'married-father' || persona === 'married-mother';
 
   const [selectedChildCliff, setSelectedChildCliff] = useState<string>('child-12-13');
-  const prevAgeRef = useRef<number>(selectedAge);
-  const prevPersonaRef = useRef(persona);
-
-  // Trigger Just Intonation milestone bell whenever the user slides across 45, 50, 55, or 60
-  useEffect(() => {
-    if (prevPersonaRef.current !== persona) {
-      prevPersonaRef.current = persona;
-      prevAgeRef.current = selectedAge;
-      return;
-    }
-
-    const prevAge = prevAgeRef.current;
-    prevAgeRef.current = selectedAge;
-    if (prevAge === selectedAge) return;
-
-    let crossedMilestone: number | null = null;
-    if (selectedAge > prevAge) {
-      for (const m of REGULATORY_AGE_MILESTONES) {
-        if (prevAge < m && selectedAge >= m) {
-          crossedMilestone = m;
-        }
-      }
-    } else {
-      for (let i = REGULATORY_AGE_MILESTONES.length - 1; i >= 0; i--) {
-        const m = REGULATORY_AGE_MILESTONES[i];
-        if (prevAge >= m && selectedAge < m) {
-          crossedMilestone = m;
-        }
-      }
-    }
-
-    if (crossedMilestone !== null) {
-      triggerAudioGesture('age-milestone', { age: crossedMilestone });
-    }
-  }, [selectedAge, persona]);
-
-  const handleMilestonePreset = (jumpAge: number) => {
-    prevAgeRef.current = jumpAge;
-    setSelectedAge(jumpAge);
-    triggerAudioGesture('age-milestone', { age: jumpAge });
-  };
 
   const meta = PERSONA_META_MAP[persona];
   const allBrackets = getAgeBracketsForPersona(persona, motherWorkMode);
@@ -261,7 +217,7 @@ export function AgeTrajectorySlider() {
               <button
                 key={m.bracketId}
                 type="button"
-                onClick={() => handleMilestonePreset(m.jumpAge)}
+                onClick={() => setSelectedAge(m.jumpAge)}
                 className={cn(
                   'font-hud rounded-md border px-2 py-1 text-[10.5px] transition-colors cursor-pointer',
                   active
@@ -405,7 +361,7 @@ export function AgeTrajectorySlider() {
               <button
                 key={shock.bracketId}
                 type="button"
-                onClick={() => handleMilestonePreset(shock.jumpAge)}
+                onClick={() => setSelectedAge(shock.jumpAge)}
                 className="group flex flex-col items-center gap-1.5 text-center cursor-pointer"
               >
                 <span

@@ -7,7 +7,6 @@ import {
   getEmpiricalRatesForPersona,
 } from '@/data/benchmarks';
 import { useAppStore } from '@/lib/appStore';
-import { triggerAudioGesture } from '@/lib/audio';
 import { cn } from '@/lib/cn';
 
 const SOLO_10_CORE = [
@@ -136,16 +135,9 @@ export function JointProbabilityCalc() {
   }, [rates, selectedSet, isMarried]);
 
   const toggleItem = (id: string) => {
-    const nextIds = selectedIds.includes(id)
-      ? selectedIds.filter((x) => x !== id)
-      : [...selectedIds, id];
-    setSelectedIds(nextIds);
-    triggerAudioGesture('probability-toggle', { count: nextIds.length });
-  };
-
-  const applyPreset = (ids: string[]) => {
-    setSelectedIds(ids);
-    triggerAudioGesture('probability-toggle', { count: ids.length });
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
   };
 
   const sameSet = (a: string[]) =>
@@ -190,7 +182,7 @@ export function JointProbabilityCalc() {
       <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
-          onClick={() => applyPreset(presetA)}
+          onClick={() => setSelectedIds(presetA)}
           className={cn(
             'font-hud rounded-lg border px-2.5 py-1.5 text-[10.5px] font-medium transition-colors cursor-pointer',
             activePreset === 'A'
@@ -206,7 +198,7 @@ export function JointProbabilityCalc() {
         </button>
         <button
           type="button"
-          onClick={() => applyPreset(presetB)}
+          onClick={() => setSelectedIds(presetB)}
           className={cn(
             'font-hud rounded-lg border px-2.5 py-1.5 text-[10.5px] font-medium transition-colors cursor-pointer',
             activePreset === 'B'
@@ -220,7 +212,7 @@ export function JointProbabilityCalc() {
         </button>
         <button
           type="button"
-          onClick={() => applyPreset(presetAll)}
+          onClick={() => setSelectedIds(presetAll)}
           className={cn(
             'font-hud rounded-lg border px-2.5 py-1.5 text-[10.5px] font-medium transition-colors cursor-pointer',
             activePreset === 'ALL'
@@ -232,7 +224,7 @@ export function JointProbabilityCalc() {
         </button>
         <button
           type="button"
-          onClick={() => applyPreset([])}
+          onClick={() => setSelectedIds([])}
           className="font-hud ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950/70 px-2 py-1.5 text-[10.5px] text-slate-400 hover:text-slate-200 cursor-pointer"
           title="Clear all checkboxes"
         >

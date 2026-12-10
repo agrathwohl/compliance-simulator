@@ -2,7 +2,6 @@ import type React from 'react';
 import { BookOpen, ExternalLink, FileText } from 'lucide-react';
 import { getCitationById } from '@/data/database';
 import { getAppState, openCitation } from '@/lib/appStore';
-import { triggerAudioGesture } from '@/lib/audio';
 import { cn } from '@/lib/cn';
 import { withBase } from '@/lib/paths';
 import type { CitationKind } from '@/types';
@@ -99,7 +98,6 @@ export function CitationLink({
     e.stopPropagation();
     const { persona, motherWorkMode } = getAppState();
     const liveCitation = getCitationById(id, persona, motherWorkMode) ?? citation;
-    triggerAudioGesture('citation-open', { id });
     openCitation(liveCitation, { x: e.clientX, y: e.clientY });
   };
 

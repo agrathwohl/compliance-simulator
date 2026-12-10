@@ -19,7 +19,6 @@ import {
   toggleFreeLookMode,
   useAppStore,
 } from '@/lib/appStore';
-import { getAudioState, pushCameraTelemetry, triggerAudioGesture } from '@/lib/audio';
 import { cn } from '@/lib/cn';
 import type { PersonaId, ToolSlotId } from '@/types';
 
@@ -168,14 +167,6 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
     }
   }, [launchMenuOpen, persona]);
 
-  // Emit subtle spatial breath gesture on Free-Look mode transitions (keyboard [F]/[Esc] or HUD toggle)
-  const prevFreeLookAudioRef = useRef<boolean>(freeLookMode);
-  useEffect(() => {
-    if (prevFreeLookAudioRef.current === freeLookMode) return;
-    prevFreeLookAudioRef.current = freeLookMode;
-    triggerAudioGesture('freelook-toggle', { active: freeLookMode });
-  }, [freeLookMode]);
-
   // Global keyboard shortcuts: 1-6 swap compliance tools, F toggles Free-Look, Esc exits Free-Look
   // Suppressed completely while launchMenuOpen === true
   useEffect(() => {
@@ -189,7 +180,6 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
       if (e.key >= '1' && e.key <= '6') {
         const slot = Number(e.key) as ToolSlotId;
         setActiveTool(slot);
-        triggerAudioGesture('tool-swap', { slot });
         return;
       }
 
@@ -485,7 +475,6 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
       if (st.freeLookMode && !st.launchMenuOpen && dragMovedDist < 7) {
         const hit = raycastHotspotAtClient(dragStartX, dragStartY, st.persona);
         if (hit) {
-          triggerAudioGesture('hotspot-inspect', { recId: hit.recId });
           openCitationById(hit.recId, { x: e.clientX, y: e.clientY });
         }
       }
@@ -517,7 +506,6 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
     const clock = new THREE.Clock();
     let rafId = 0;
     let telemetryTimer = 0;
-    let audioTelemetryTimer = 0;
     let rayHoverTimer = 0;
     let occlusionTimer = 0;
     let rayHoveredHotspot: { recId: string; label: string } | null = null;
@@ -967,20 +955,6 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
           speed: moveIntensity,
         });
       }
-
-      // Stream camera yaw (radians) & locomotion speed to generative audio (~13.3Hz) ONLY when enabled
-      if (getAudioState().enabled) {
-        audioTelemetryTimer += dt;
-        if (audioTelemetryTimer >= 0.075) {
-          audioTelemetryTimer = 0;
-          const yawRad = app.freeLookMode
-            ? freeYaw
-            : Math.atan2(-scratchForward.x, -scratchForward.z);
-          pushCameraTelemetry(yawRad, moveIntensity);
-        }
-      } else {
-        audioTelemetryTimer = 0;
-      }
     };
 
     rafId = window.requestAnimationFrame(animate);
@@ -1050,10 +1024,7 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
                 <button
                   key={hs.recId}
                   type="button"
-                  onClick={(e) => {
-                    triggerAudioGesture('hotspot-inspect', { recId: hs.recId });
-                    openCitationById(hs.recId, { x: e.clientX, y: e.clientY });
-                  }}
+                  onClick={(e) => openCitationById(hs.recId, { x: e.clientX, y: e.clientY })}
                   className="font-hud rounded border border-amber-500/30 bg-slate-900/80 px-2 py-1 text-[10px] text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/15"
                 >
                   {hs.label}
@@ -1123,7 +1094,6 @@ export function FirstPersonHouseCanvas(): React.JSX.Element {
               onClick={(e) => {
                 if (launchMenuOpen) return;
                 e.stopPropagation();
-                triggerAudioGesture('hotspot-inspect', { recId: hs.recId });
                 openCitationById(hs.recId, { x: e.clientX, y: e.clientY });
               }}
               className={cn(

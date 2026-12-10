@@ -26,7 +26,6 @@ import {
   setHudOverrides,
   useAppStore,
 } from '@/lib/appStore';
-import { pushTriageTelemetry } from '@/lib/audio';
 import { cn } from '@/lib/cn';
 import type { ResolvedRecommendation, TriageTierId } from '@/types';
 import {
@@ -92,8 +91,7 @@ const TIER_ACCENTS: Record<
 type TierToggleMap = Record<TriageTierId, boolean>;
 
 export function TriageSimulator() {
-  const { persona, motherWorkMode, activeChapter, selectedIncomeScenarioId, hudOverrides } =
-    useAppStore();
+  const { persona, motherWorkMode, selectedIncomeScenarioId, hudOverrides } = useAppStore();
 
   const [enabledTiers, setEnabledTiers] = useState<TierToggleMap>({
     'tier-1': true,
@@ -296,22 +294,6 @@ export function TriageSimulator() {
       ptoAll,
     ],
   );
-
-  // Stream Act VII Escape Hatch triage relief (`0..1`) into the generative audio store
-  // (caches cheaply when muted so enabling audio reflects the active Escape Hatch immediately,
-  // while keeping Acts I–VI tension intact before the user enters Act VII or engages triage controls)
-  useEffect(() => {
-    const isTriageEngaged = hasUserSynced || activeChapter === 'act-7-survival';
-    if (!isTriageEngaged) {
-      pushTriageTelemetry(0, 0);
-      return;
-    }
-    const triageRelief =
-      fullWakingHrs > 0
-        ? Math.max(0, Math.min(1, (fullWakingHrs - sim.effectiveWakingHrs) / fullWakingHrs))
-        : 0;
-    pushTriageTelemetry(triageRelief, sim.activeCount);
-  }, [hasUserSynced, activeChapter, fullWakingHrs, sim.effectiveWakingHrs, sim.activeCount]);
 
   const pushToHud = (next: ReturnType<typeof computeSimulation>) => {
     setHudOverrides({
